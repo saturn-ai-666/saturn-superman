@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Japanese. Superman is the app's name in every language. The debug page's
+     strings stay English: it is for Superman's tests. -->
+<resources>
+    <string name="app_name">Superman</string>
+    <string name="service_label">Superman</string>
+    <string name="service_description">このスマホの Superman で始めたタスクのために、Superman が画面を読み取り、タップ、スワイプ、文字入力をできるようにします。そのためにオンにすると、ここでオフにするまでオンのままです。また、エージェントがこのスマホで作業している間、パソコンの Superman が画面上のコントロールを読み取り、文字を入力できるようにします。USB デバッグからのタップを受け付けないスマホでは、タップやスワイプも行います。Superman はエージェントがここで作業している間だけ USB デバッグ経由でこのサービスをオンにし、タスクが終わるか、あなたが引き継いでから数秒後にオフに戻します。Superman との接続が切れて 1 分たつと、自分でもオフになります。銀行などのアプリは、オンになっているユーザー補助サービスを検出できます。ここでオフにしても次のタスクまでです。Superman にまったく使わせたくない場合は、このアプリをアンインストールしてください。なくても Superman は動きますが、遅くなります。USB デバッグ経由で Superman がオンにできないスマホでは、ここで自分でオンにします。ここでオフにするまでオンのままです。</string>
+</resources>

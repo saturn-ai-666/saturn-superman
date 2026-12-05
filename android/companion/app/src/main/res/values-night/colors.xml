@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Desktop Superman's dark palette (ui/style.go, darkPalette). -->
+<resources>
+    <color name="superman_bg">#1C1C1F</color>
+    <color name="superman_group">#232327</color>
+    <color name="superman_line">#2E2E34</color>
+    <color name="superman_bg3">#2B2B30</color>
+    <color name="superman_ink">#EDEDF2</color>
+    <color name="superman_ink2">#B3B3BC</color>
+    <color name="superman_ink3">#A3A3AD</color>
+    <color name="superman_accent">#9895FF</color>
+    <color name="superman_accent_button">#5B57E0</color>
+    <color name="superman_accent_tint">#262549</color>
+    <color name="superman_red">#F87A60</color>
+    <color name="superman_red_tint">#3A1E19</color>
+    <color name="superman_green">#4CC38A</color>
+    <color name="superman_amber">#F7A74E</color>
+    <color name="superman_brand">#FF8A9B</color>
+
+    <bool name="superman_light_bars">false</bool>
+</resources>

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Neon phone and automation mark, kept inside the adaptive-icon safe area. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#FF14E7FF" android:strokeWidth="1.8" android:pathData="M7,25H23L29,19H40M68,19H79L85,25H101M7,83H24L30,89H43M65,89H78L84,83H101" />
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#FF14E7FF" android:strokeWidth="2.8" android:pathData="M31,20H44A7,7 0,0 1,51 27V71A7,7 0,0 1,44 78H31A7,7 0,0 1,24 71V27A7,7 0,0 1,31 20Z" />
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#FFA98BFF" android:strokeWidth="2.8" android:pathData="M64,20H77A7,7 0,0 1,84 27V71A7,7 0,0 1,77 78H64A7,7 0,0 1,57 71V27A7,7 0,0 1,64 20Z" />
+    <path android:fillColor="#FF06254F" android:strokeColor="#FF14E7FF" android:strokeWidth="2" android:pathData="M47,43H61A5,5 0,0 1,66 48V57A5,5 0,0 1,61 62H47A5,5 0,0 1,42 57V48A5,5 0,0 1,47 43Z" />
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#FFB9FF4D" android:strokeWidth="3.2" android:pathData="M48,52L52,56L60,47" />
+    <path android:fillColor="#FF14E7FF" android:pathData="M12.6,22.6A2.4,2.4 0,1 0,17.4 22.6A2.4,2.4 0,1 0,12.6 22.6M90.6,22.6A2.4,2.4 0,1 0,95.4 22.6A2.4,2.4 0,1 0,90.6 22.6M12.6,80.6A2.4,2.4 0,1 0,17.4 80.6A2.4,2.4 0,1 0,12.6 80.6M90.6,80.6A2.4,2.4 0,1 0,95.4 80.6A2.4,2.4 0,1 0,90.6 80.6" />
+</vector>

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Superman" parent="@android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:colorAccent">#EE4D6C</item>
+    </style>
+
+    <!-- Superman's own screens on the phone (TaskActivity, SettingsActivity):
+         no action bar, desktop Superman's accent, and the page's color behind
+         the bars where the window is not edge to edge. -->
+    <style name="Theme.Superman.Screen" parent="Theme.Superman">
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:colorAccent">@color/superman_accent</item>
+        <item name="android:windowBackground">@color/superman_bg</item>
+        <item name="android:statusBarColor">@color/superman_bg</item>
+        <item name="android:navigationBarColor">@color/superman_bg</item>
+        <item name="android:windowLightStatusBar">@bool/superman_light_bars</item>
+        <item name="android:windowLightNavigationBar">@bool/superman_light_bars</item>
+    </style>
+
+    <!-- The ask panel (AskActivity): a card over the app in front, which
+         shows through. No window animations, so that the panel is gone
+         quickly before a task about the screen reads it. -->
+    <style name="Theme.Superman.Ask" parent="Theme.Superman.Screen">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
+</resources>

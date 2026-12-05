@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Superman</string>
+    <string name="service_label">Superman</string>
+    <string name="service_description">Lets Superman read the screen and tap, swipe and type for the tasks you start in Superman on this phone; once you turn it on for them, it stays on until you turn it off here. It also lets Superman on your computer read the controls on the screen and type text while an agent works on this phone, and tap and swipe on phones that ignore taps sent over USB debugging. Superman turns this service on over USB debugging only while an agent works here, and off again a few seconds after the task ends or you take over; it also turns itself off a minute after Superman disconnects. Banking and other apps can see an accessibility service that is on. Turning it off here lasts until the next task; to keep Superman from using it at all, uninstall this app: Superman works without it, only more slowly. On phones that don\'t let Superman turn it on over USB debugging, you turn it on here yourself, and it stays on until you turn it off here.</string>
+
+    <string name="title">Superman</string>
+    <string name="intro">Superman turns this service on through adb only while an agent works on this phone, and off again afterwards. Nothing here needs to be set up by hand.</string>
+    <string name="status_heading">Status</string>
+    <string name="status_service_on">Accessibility service: on</string>
+    <string name="status_service_off">Accessibility service: off</string>
+    <string name="status_socket_answering">Socket @%1$s: answering, protocol %2$d, other connections: %3$d</string>
+    <string name="status_socket_closed">Socket @%1$s: not answering</string>
+    <string name="status_version">Version %1$s (%2$d) on display %3$d</string>
+
+    <string name="test_heading">Test controls</string>
+    <string name="test_intro">Superman\'s device tests write into these fields with set_text and read them back.</string>
+    <string name="input_hint">Text input for set_text tests</string>
+    <string name="password_hint">Password field (never reported)</string>
+    <string name="echo_empty">The text input is empty.</string>
+    <string name="echo_format">Text input length %1$d: %2$s</string>
+    <string name="show_toast">Show test toast</string>
+    <string name="post_notification">Post test notification</string>
+    <string name="toast_default">Superman test toast</string>
+    <string name="notification_title">Superman test notification</string>
+    <string name="notification_default">Posted by the debug page of Superman.</string>
+    <string name="notification_channel">Test notifications</string>
+    <string name="notification_denied">Notifications are not allowed for this app.</string>
+</resources>
