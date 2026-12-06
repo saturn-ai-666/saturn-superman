@@ -25,8 +25,8 @@ import (
 // Safety lists it: in the app, Rule no longer asks about the steps it asks
 // about, nor do the rules in With about those steps.
 //
-// An answer to changing a phone's settings, reading an app's logs or
-// installing an app names the agent and the phone it is for (Agent,
+// An answer to changing a phone's settings, reading an app's logs, reading
+// network traffic or installing an app names the agent and the phone it is for (Agent,
 // DeviceID): that agent no longer asks about it on that phone, for App
 // logs in that app only, and for an install for that app id signed by
 // that signer only (Signer).
@@ -36,7 +36,7 @@ type Exemption struct {
 	AppID   string   // package name or bundle id; empty when the phone gave none
 	AppName string   // the app's name; empty when the phone gave none
 	// Agent, DeviceID and DeviceName are set on an answer about "Phone
-	// settings", "App logs" or "Installing from the computer": the agent's
+	// settings", "App logs", "Network traffic" or "Installing from the computer": the agent's
 	// name and the phone's id and name. Empty on the others, which apply
 	// to every agent and phone.
 	Agent      string
@@ -72,7 +72,7 @@ func (g *Gateway) RemoveExemption(x Exemption) error {
 // canAlwaysAllow reports whether an approval's Always allow can be kept:
 // an action the policy asked about, in an app, not a launch (whose app is
 // not the one the panel names), with a rule an exemption may lift, or a
-// change of the phone's settings, a read of an app's logs or an install
+// change of the phone's settings, a read of an app's logs or network traffic, or an install
 // (standingAsk);
 // not while every action asks, and not while rules.yaml has a hand edit
 // that cannot be used.
@@ -84,8 +84,8 @@ func (g *Gateway) canAlwaysAllow(info approval.Info) bool {
 	return ok && g.policy.CanExempt(snap.asks, snap.grantApp)
 }
 
-// standingAsk is the Data of an approval to change a phone's settings or
-// read an app's logs, and part of an install's (appAsk): whom and what its
+// standingAsk is the Data of an approval to change a phone's settings, read
+// an app's logs or network traffic, and part of an install's (appAsk): whom and what its
 // Always allow would be for. It is kept per agent and phone, for logs per
 // app too, since an agent only reads the logs of the app it names, and for
 // an install per app id and signer, so that another app, or a build of the
@@ -93,7 +93,7 @@ func (g *Gateway) canAlwaysAllow(info approval.Info) bool {
 // over a screen recording and uninstalling have none: those ask every
 // time.
 type standingAsk struct {
-	rule       string // settingsRule, policy.RuleAppLogs or policy.RuleInstall
+	rule       string // settingsRule, policy.RuleAppLogs, network traffic or policy.RuleInstall
 	agent      string
 	device     string
 	deviceName string
