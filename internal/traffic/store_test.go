@@ -8,6 +8,9 @@ import (
 	"io"
 	"testing"
 	"time"
+
+	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/zstd"
 )
 
 // Bodies decompresses gzip and deflate, deflate both as HTTP means it (a
@@ -21,12 +24,18 @@ func TestStoreDecodesBodies(t *testing.T) {
 		w.Close()
 		return buf.Bytes()
 	}
-	var gz, empty, zl, raw bytes.Buffer
+	var gz, empty, zl, raw, br, zs bytes.Buffer
 	gzipped := pack(gzip.NewWriter(&gz), &gz, text)
 	emptyGzip := pack(gzip.NewWriter(&empty), &empty, "")
 	zlibbed := pack(zlib.NewWriter(&zl), &zl, text)
 	fw, _ := flate.NewWriter(&raw, flate.DefaultCompression)
 	rawDeflate := pack(fw, &raw, text)
+	brotlied := pack(brotli.NewWriter(&br), &br, text)
+	zw, err := zstd.NewWriter(&zs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zstdd := pack(zw, &zs, text)
 	// A gzip header with no DEFLATE stream after it.
 	brokenGzip := append(gzipped[:10:10], 0xff, 0xff, 0xff)
 	for _, c := range []struct {
@@ -41,7 +50,8 @@ func TestStoreDecodesBodies(t *testing.T) {
 		{"empty gzip", "gzip", emptyGzip, "", ""},
 		{"zlib deflate", "deflate", zlibbed, text, ""},
 		{"raw deflate", "Deflate", rawDeflate, text, ""},
-		{"br", "br", []byte("\x1b\x0f\x00\xf8"), "\x1b\x0f\x00\xf8", "br"},
+		{"br", "br", brotlied, text, ""},
+		{"zstd", "zstd", zstdd, text, ""},
 		{"broken gzip header", "gzip", []byte("not gzip"), "not gzip", "gzip"},
 		{"broken gzip data", "gzip", brokenGzip, string(brokenGzip), "gzip"},
 		{"broken deflate", "deflate", []byte{0xff, 0xff, 0xff, 0xff}, "\xff\xff\xff\xff", "deflate"},

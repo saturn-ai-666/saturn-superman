@@ -1,20 +1,20 @@
 # Superman icon set
 
-A neon cross-platform automation mark: two connected mobile platforms around a glowing test check, on a midnight digital field. The cyan, violet and lime accents represent device connectivity, execution and a passing test.
+A simple Superman mark: a black S on a bright yellow field. Small tray and sidebar marks use a circular yellow field; square app icons use a full yellow field.
 
-Status: high-tech Superman artwork approved. The canonical raster master is `../assets/icon/superman-tech-master.png`.
+Status: yellow-and-black Superman mark approved. The canonical raster master is `../assets/icon/superman-tech-master.png`.
 
 ## Source SVGs
 
 | File | Use |
 | --- | --- |
 | `superman-icon-1024.svg` | Full-bleed master, opaque, no corner mask. Source for store art, iOS-style exports and Icon Composer layers. |
-| `superman-macos-1024.svg` | macOS app icon: 824 px rounded square (continuous corners) on a 1024 canvas, transparent margin, soft shadow. |
+| `superman-macos-1024.svg` | macOS app icon with a yellow square field and black S. |
 | `superman-windows-256.svg` | Windows app icon, 256 canvas. |
-| `superman-linux-128.svg` | Linux app icon (hicolor `scalable`), with a darker bottom edge for depth. |
+| `superman-linux-128.svg` | Linux app icon (hicolor `scalable`). |
 | `superman-android-foreground.svg`, `superman-android-background.svg` | Android adaptive icon layers (108 dp canvas; the character stays inside the 66 dp safe circle). Import with Android Studio's Image Asset tool. |
 | `superman-32.svg`, `superman-16.svg` | Redrawn on the pixel grid for favicons, tray icons and small Windows and Linux sizes. |
-| `superman-menubar-template.svg` | macOS menu bar template image, 18 x 18 pt, black and alpha only (the system tints it). |
+| `superman-menubar-template.svg` | macOS menu bar image, 18 x 18 pt, circular yellow field and black S. |
 | `superman-preview.png` | Everything above at real sizes on light and dark backgrounds. |
 
 ## Exports (`export/`)
@@ -27,22 +27,19 @@ Status: high-tech Superman artwork approved. The canonical raster master is `../
 | `linux/hicolor/` | `<size>/apps/superman.png` for 16 to 512 px, plus `scalable/apps/superman.svg`. Copy into `/usr/share/icons/hicolor` (or the app's own icon theme dir). |
 | `menubar/supermanTemplate.png`, `supermanTemplate@2x.png`, `supermanTemplate.svg` | macOS status item image. The `Template` suffix makes AppKit treat it as a template image. |
 
-All platform PNGs are resized from `../assets/icon/superman-tech-master.png` for visual parity. The full app SVGs embed corresponding size-specific raster derivatives; the Android and menu-bar SVGs remain purpose-built layer/template assets.
+All platform PNGs use the same yellow-and-black S mark. Circular tray and sidebar assets keep transparent corners; square app assets use a full yellow field.
 
 ## Palette
 
 | Role | Value |
 | --- | --- |
-| Field (dominant) | `#071A3A` to `#190B42`, with a midnight-blue digital glow |
-| Connectivity | electric cyan `#14E7FF` and violet `#704BFF` |
-| Test state | lime `#B9FF4D` for the passing check |
-| Device surfaces | graphite `#0B1224` to `#1C2F5A`, with white highlights |
-| Depth | restrained cyan/violet edge light and a subtle grid |
+| Background | `#FFD43B` |
+| Mark | `#111111` |
 
 ## Construction notes
 
-- The master artwork is raster so every packaged platform icon shows the same approved concept; SVG deliverables embed the same master for visual parity.
-- Android adaptive layers keep the phones and test mark inside the launcher safe area and use a monochrome outline for themed icons.
+- The master artwork is raster so every packaged platform icon shows the same approved mark.
+- Android adaptive layers use the same black S on yellow, with a black S monochrome layer for themed icons.
 - Small sizes keep the neon palette but simplify to phone outlines, circuit traces and the checkmark so the mark remains legible.
 - The menu bar template remains black-only and alpha-only so macOS can tint it.
 

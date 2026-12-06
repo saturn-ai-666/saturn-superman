@@ -72,9 +72,7 @@ func TestFeedTheAppReads(t *testing.T) {
 // TestFeedSupermanForAndroidReads: Superman on the phone looks for its APK in the
 // feed under the platform the release writes it as.
 func TestFeedSupermanForAndroidReads(t *testing.T) {
-	// The Android companion keeps its legacy package namespace for signed-update
-	// compatibility; the desktop product itself is now Superman.
-	src, err := os.ReadFile(filepath.Join("..", "..", "android", "companion", "app", "src", "main", "kotlin", "app", "pinky", "companion", "UpdateCheck.kt"))
+	src, err := os.ReadFile(filepath.Join("..", "..", "android", "companion", "app", "src", "main", "kotlin", "app", "superman", "companion", "UpdateCheck.kt"))
 	if err != nil {
 		t.Fatal(err)
 	}

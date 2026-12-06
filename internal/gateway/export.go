@@ -318,10 +318,11 @@ type reportStep struct {
 	exportStep
 	// Line is the step's first line, and Sub the rest, which the client
 	// also shows smaller: "Always allowed: “Payments” in Dinely".
-	Line, Sub           string
-	Offset              string
-	Took                string
-	BeforeURL, AfterURL template.URL
+	Line, Sub            string
+	ArgsText, ScreenText string
+	Offset               string
+	Took                 string
+	BeforeURL, AfterURL  template.URL
 }
 
 func writeReport(w io.Writer, now time.Time, tasks []exportTask, shots map[string]string) error {
@@ -334,7 +335,7 @@ func writeReport(w io.Writer, now time.Time, tasks []exportTask, shots map[strin
 		prevAfter := ""
 		for _, st := range t.Steps {
 			rs := reportStep{exportStep: st, Offset: "+" + shortDuration(st.Started.Sub(t.Started)),
-				Took: shortDuration(time.Duration(st.Elapsed) * time.Millisecond)}
+				Took: shortDuration(time.Duration(st.Elapsed) * time.Millisecond), ArgsText: string(st.Args), ScreenText: st.Screen}
 			rs.Line, rs.Sub, _ = strings.Cut(st.Text, "\n")
 			// A step usually starts from the picture the one before ended
 			// with: show that once.
@@ -400,6 +401,8 @@ ol.steps li { border-top: 1px solid var(--line); padding: 10px 0; display: grid;
 .status.uncertain, .status.stale { color: var(--warn); }
 .detail, .intent { color: var(--ink2); font-size: 14px; }
 .detail { white-space: pre-line; }
+.evidence { margin-top: 8px; }
+.evidence pre { margin: 6px 0 0; padding: 8px; overflow: auto; max-height: 280px; background: color-mix(in srgb, var(--bg) 70%, var(--card)); border-radius: 6px; white-space: pre-wrap; font: 12px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace; }
 .shots { grid-column: 2; display: flex; gap: 8px; flex-wrap: wrap; }
 .shots figure { margin: 0; }
 .shots img { width: 150px; border-radius: 8px; border: 1px solid var(--line); cursor: zoom-in; display: block; }
@@ -431,7 +434,9 @@ td, th { text-align: left; border-top: 1px solid var(--line); padding: 4px 8px 4
 {{range .Steps}}
 <li>
 <span class="at">{{.Offset}}</span>
-<div><span class="text">{{.Line}}</span><span class="status {{lower .Status}}">{{.Status}}</span>{{if .Sub}}<div class="detail">{{.Sub}}</div>{{end}}{{if .Intent}}<div class="intent">{{.Intent}}</div>{{end}}</div>
+<div><span class="text">{{.Line}}</span><span class="status {{lower .Status}}">{{.Status}}</span>{{if .Sub}}<div class="detail">{{.Sub}}</div>{{end}}{{if .Intent}}<div class="intent">{{.Intent}}</div>{{end}}{{if or .ArgsText .ScreenText}}<details class="evidence"><summary>Step evidence</summary>{{if .ArgsText}}<pre>Tool arguments:
+{{.ArgsText}}</pre>{{end}}{{if .ScreenText}}<pre>Screen text:
+{{.ScreenText}}</pre>{{end}}</details>{{end}}</div>
 {{if or .BeforeURL .AfterURL}}
 <div class="shots">
 {{with .BeforeURL}}<figure><img src="{{.}}" alt="Before"><figcaption>Before</figcaption></figure>{{end}}

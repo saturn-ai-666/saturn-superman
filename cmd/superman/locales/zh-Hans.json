@@ -279,7 +279,7 @@
   "backgroundTitle": "后台工作",
   "backgroundUnsupported": "{phone} 暂不支持后台工作。",
   "trafficTitle": "读取网络流量",
-  "trafficDesc": "把这台手机的代理设为 Superman 后，智能体可以在任务期间查看它发出的网络请求。每个任务里 Superman 都会先问你，隐去密码和令牌，也从不解密银行、支付和密码类应用。",
+  "trafficDesc": "把这台手机的代理设为 Superman 后，智能体可以在任务期间查看网络请求，右侧实时接口面板也能显示手动操作产生的请求。隐去密码和令牌，也从不解密银行、支付和密码类应用。",
   "trafficChangeFailed": "无法更改 {phone} 的「读取网络流量」：{error}",
   "trafficSetupTitle": "让流量经过 Superman",
   "trafficSetupDesc": "这台手机要用的代理配置链接、Superman 的证书，以及要在手机上做的设置。",
@@ -308,7 +308,7 @@
   "trafficStepsIOS": "在 iPhone 上：\n1. 打开「设置 › 无线局域网」，轻点网络旁的 ⓘ，再进入「配置代理 › 自动」，在「URL」中填入代理配置链接。\n2. 用 Safari 打开证书链接，允许下载。\n3. 打开「设置 › 通用 › VPN与设备管理」，轻点 Superman 的描述文件并安装。\n4. 打开「设置 › 通用 › 关于本机 › 证书信任设置」，为 Superman 的证书打开完全信任。",
   "trafficStepsAndroid": "在手机上：\n1. 打开「设置 › 网络和互联网 › 互联网」，轻点 WLAN 网络旁的齿轮并编辑，把「代理」设为「代理自动配置」，在「PAC 网址」中填入代理配置链接。也可以改为打开下面的「任务期间经数据线转发」。\n2. 用浏览器打开证书链接。\n3. 打开「设置 › 安全和隐私 › 更多安全设置 › 加密与凭据 › 安装证书 › CA 证书」，选择刚下载的文件。",
   "trafficAndroidAppsWarning": "大多数面向 Android 7 及以上版本的应用只信任系统证书，不信任你安装的证书，所以 Superman 只能看到它们连接的主机，看不到具体请求。浏览器和允许用户证书的应用可以完整看到。",
-  "trafficOutsideTasks": "Superman 的代理只在这台手机的任务期间运行。其他时候以及 Superman 没有运行时，手机会直接连网。如果手机完全打不开代理配置链接（比如换了网络，或这台电脑在睡眠），它可能连不上网，所以不再需要时请把代理改回「关闭」。",
+  "trafficOutsideTasks": "打开读取网络流量后，Superman 会持续监听这台手机，手动操作和智能体任务都会显示在实时接口面板中。Superman 没有运行时手机会直接连网；不再需要时请把代理改回「关闭」。",
   "trafficRouteTitle": "任务期间经数据线转发",
   "trafficRouteDesc": "任务开始时，Superman 会经 USB 数据线把这台手机的代理指向自己（端口 {port}），任务结束后恢复你原来的设置。这样就不必设置 WLAN 代理。",
   "trafficRouteStranded": "如果任务进行中拔掉数据线或 Superman 退出，手机的代理会一直指向 Superman，在重新连接到运行中的 Superman 之前无法上网。也可以在电脑上运行 adb shell settings put global http_proxy :0 自行清除。",
@@ -2206,5 +2206,9 @@
   "testStudioImported": "已从 {source} 导入 {cases} 条用例。",
   "testStudioSourceAdded": "已添加源码：{source}。",
   "testStudioRunPrepared": "已准备测试批次：{run}，等待 SpecX 执行器。",
-  "testStudioFailed": "测试工作台：{error}"
+  "testStudioFailed": "测试工作台：{error}",
+  "testStudioExportHTML": "导出 HTML 报告",
+  "testStudioExportExcel": "导出 Excel 报告",
+  "testStudioExported": "已导出测试报告：{path}",
+  "testStudioNoRun": "尚未启动测试批次，报告将标记为未执行。"
 }

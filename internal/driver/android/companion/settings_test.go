@@ -304,7 +304,7 @@ func TestComponentNames(t *testing.T) {
 			t.Errorf("isOurs(%q) = false", s)
 		}
 	}
-	for _, s := range []string{mika, "app.pinky.companion/.Other", "app.pinky.companionx/.SupermanAccessibilityService", ""} {
+	for _, s := range []string{mika, "app.superman.companion/.Other", "app.superman.companionx/.SupermanAccessibilityService", ""} {
 		if New(nil).isOurs(s) {
 			t.Errorf("isOurs(%q) = true", s)
 		}

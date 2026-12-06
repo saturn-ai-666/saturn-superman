@@ -5,12 +5,11 @@ name: Release caches
 # a tag's run restores only caches of that tag or of main, so the caches
 # that release.yml saves for itself never serve the next release, which
 # then builds both again, most of a release's time. This makes them on
-# main instead, with the same builds (scripts/dist.sh
-# prebuild, which runs what building a platform runs, STRICT) under
-# release.yml's paths and keys: GitHub tells caches apart by their key and
-# by a version made from their path, so a cache saved under another path
-# is another cache. TestReleaseCaches (scripts/release) checks that the
-# two files name the same ones.
+# main instead, with the same builds (scripts/dist.sh prebuild, which runs
+# what building a platform runs, STRICT) under release.yml's paths and keys:
+# GitHub tells caches apart by their key and by a version made from their path,
+# so a cache saved under another path is another cache. TestReleaseCaches
+# (scripts/release) checks that the two files name the same ones.
 #
 # It runs when what the builds are made of changes on main, every day
 # (GitHub evicts a cache that nothing restored for a week), by hand, and
@@ -45,15 +44,12 @@ jobs:
     timeout-minutes: 10
     outputs:
       linux-windows: ${{ steps.ffmpeg-linux-windows.outputs.cache-hit != 'true' || steps.adb-linux-windows.outputs.cache-hit != 'true' }}
-      macos: ${{ steps.ffmpeg-macos.outputs.cache-hit != 'true' || steps.adb-macos.outputs.cache-hit != 'true' }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # A cache's version is made from its path and its compression (zstd
-      # on Ubuntu and macOS alike), not from the runner's system (Windows
-      # aside), so this runner looks up the macOS caches too, and a macOS
-      # runner starts only to build.
+      # A cache's version is made from its path and its compression (zstd on
+      # Ubuntu), not from the runner's system (Windows aside).
       - name: FFmpeg for Linux and Windows
         id: ffmpeg-linux-windows
         uses: actions/cache/restore@v6
@@ -67,20 +63,6 @@ jobs:
         with:
           path: build/adb-dist
           key: adb-windows-linux-${{ hashFiles('scripts/adb.sh', 'scripts/adb/**') }}
-          lookup-only: true
-      - name: FFmpeg for macOS
-        id: ffmpeg-macos
-        uses: actions/cache/restore@v6
-        with:
-          path: build/ffmpeg-dist
-          key: ffmpeg-macos-${{ hashFiles('scripts/ffmpeg.sh') }}
-          lookup-only: true
-      - name: adb for macOS
-        id: adb-macos
-        uses: actions/cache/restore@v6
-        with:
-          path: build/adb-dist
-          key: adb-macos-${{ hashFiles('scripts/adb.sh', 'scripts/adb/**') }}
           lookup-only: true
 
   # The jobs below make the caches as release.yml's jobs of the same names
@@ -114,37 +96,3 @@ jobs:
         run: |
           scripts/dist.sh prebuild windows
           scripts/dist.sh prebuild linux
-
-  macos:
-    name: macOS
-    needs: lookup
-    if: needs.lookup.outputs.macos == 'true'
-    runs-on: macos-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Cache FFmpeg
-        id: ffmpeg
-        uses: actions/cache@v6
-        with:
-          path: build/ffmpeg-dist
-          key: ffmpeg-macos-${{ hashFiles('scripts/ffmpeg.sh') }}
-      - name: Install nasm, for FFmpeg's Intel assembly
-        if: steps.ffmpeg.outputs.cache-hit != 'true'
-        run: brew install --quiet nasm
-      - name: Cache adb
-        id: adb
-        uses: actions/cache@v6
-        with:
-          path: build/adb-dist
-          key: adb-macos-${{ hashFiles('scripts/adb.sh', 'scripts/adb/**') }}
-      - name: Install CMake, for adb
-        if: steps.adb.outputs.cache-hit != 'true'
-        run: command -v cmake >/dev/null || brew install --quiet cmake
-      - name: Build
-        env:
-          STRICT: "1"
-          GH_TOKEN: ${{ github.token }} # scripts/adb.sh, when github.com's release downloads fail
-        run: scripts/dist.sh prebuild darwin

@@ -1,17 +1,39 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/saturn-ai-666/saturn-superman/internal/approval"
 	"github.com/saturn-ai-666/saturn-superman/internal/screen"
 	"github.com/saturn-ai-666/saturn-superman/internal/traffic"
 )
+
+// TestStudioObserve is the desktop-only observation path used by the Test
+// Studio's data comparison tab. It reuses the same driver observation and
+// element model as phone_observe, but never exposes the raw screen tree to an
+// MCP agent. Field mapping needs all pixel text as well as accessibility
+// elements because quote pages often draw prices in custom views.
+// The device action lock keeps a comparison read from racing a real agent action.
+func (g *Gateway) TestStudioObserve(ctx context.Context, deviceID string) (*screen.Screen, error) {
+	g.mu.Lock()
+	d := g.devices[deviceID]
+	if d == nil || d.dev == nil || !d.online {
+		g.mu.Unlock()
+		return nil, ErrUnknownDevice
+	}
+	g.mu.Unlock()
+	d.act.Lock()
+	defer d.act.Unlock()
+	return g.observeOCR(ctx, d, ocrAll)
+}
 
 // phone_traffic (docs/notes/traffic-capture.md): the HTTP(S) requests the
 // phone made during the task through Superman's own proxy (capture.go).
@@ -30,9 +52,9 @@ import (
 //     (traffic.BlockedHosts) and the hosts the person adds per phone
 //     (SetTrafficBlocklist) are never decrypted: Superman keeps only their
 //     host.
-//   - Only requests that started during the task, and never while the
-//     person held the phone (took over, or a handoff was open): a sign-in
-//     the agent handed to the person stays the person's.
+//   - Task captures exclude requests made while the person held the phone
+//     (took over, or a handoff was open). The local monitor records manual
+//     actions so the desktop panel can show them.
 //   - Credentials are redacted (traffic.Redact*): Authorization, cookies,
 //     tokens, passwords and the like, in headers, URLs and bodies.
 //   - Captures stay in memory, bounded (traffic.Store), and are dropped
@@ -42,6 +64,99 @@ import (
 // RuleTraffic is the rule a read of a phone's network traffic asks under,
 // and the rule a refused read names.
 const RuleTraffic = "Network traffic"
+
+// TrafficPlugins returns the native addon registry used by the live proxy.
+// Local desktop integrations can register deterministic observers or request
+// transformers before a proxy is started; agent-facing MCP never loads code.
+func (g *Gateway) TrafficPlugins() *traffic.PluginRegistry {
+	g.cap.mu.Lock()
+	defer g.cap.mu.Unlock()
+	if g.cap.plugins == nil {
+		g.cap.plugins = traffic.NewPluginRegistry()
+	}
+	return g.cap.plugins
+}
+
+// StartTrafficProcessPlugin starts and registers a trusted local addon using
+// the versioned JSON-Lines bridge. It gives desktop integrations a managed
+// way to load Python, Node or other-language addons without linking them into
+// Superman. The gateway sends the addon lifecycle load hook immediately and
+// closes it during Gateway.Close.
+func (g *Gateway) StartTrafficProcessPlugin(ctx context.Context, name string, options traffic.ProcessPluginOptions) (*traffic.ProcessPlugin, error) {
+	if strings.TrimSpace(name) == "" {
+		return nil, errors.New("traffic: plugin name is empty")
+	}
+	plugin, err := traffic.StartProcessPlugin(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	g.mu.Lock()
+	g.cap.mu.Lock()
+	if g.closed {
+		g.cap.mu.Unlock()
+		g.mu.Unlock()
+		_ = plugin.Close()
+		return nil, errors.New("traffic: gateway is closed")
+	}
+	if err := g.cap.plugins.Add(name, plugin); err != nil {
+		g.cap.mu.Unlock()
+		g.mu.Unlock()
+		_ = plugin.Close()
+		return nil, err
+	}
+	g.cap.managedPlugins = append(g.cap.managedPlugins, plugin)
+	g.cap.mu.Unlock()
+	g.mu.Unlock()
+	if err := plugin.Load(ctx); err != nil {
+		g.cap.mu.Lock()
+		g.cap.plugins.Remove(name)
+		for i, managed := range g.cap.managedPlugins {
+			if managed == plugin {
+				g.cap.managedPlugins = append(g.cap.managedPlugins[:i], g.cap.managedPlugins[i+1:]...)
+				break
+			}
+		}
+		g.cap.mu.Unlock()
+		_ = plugin.Close()
+		return nil, err
+	}
+	return plugin, nil
+}
+
+// ConfigureTrafficPlugins forwards option updates to all registered addons.
+// Local desktop integrations can use this when a Test Studio setting changes.
+func (g *Gateway) ConfigureTrafficPlugins(ctx context.Context, updated []string, values map[string]any) error {
+	return g.TrafficPlugins().ConfigureValues(ctx, updated, values)
+}
+
+// TrafficPluginCommand invokes a named command exposed by a registered addon.
+func (g *Gateway) TrafficPluginCommand(ctx context.Context, name string, args []any) (any, error) {
+	return g.TrafficPlugins().Command(ctx, name, args)
+}
+
+// TrafficEvents returns the shared live traffic stream used by the local
+// Test Studio. Subscribers receive HTTP, HTTP/2, HTTP/3, WebSocket and raw
+// TCP/UDP events without polling the store.
+func (g *Gateway) TrafficEvents() *traffic.EventHub {
+	g.cap.mu.Lock()
+	defer g.cap.mu.Unlock()
+	if g.cap.events == nil {
+		g.cap.events = traffic.NewEventHub()
+	}
+	return g.cap.events
+}
+
+// TrafficStreams returns the bounded raw TCP/UDP evidence store used by the
+// optional transparent adapter. It is local desktop plumbing; MCP continues
+// to use the bounded redacted phone_traffic response path.
+func (g *Gateway) TrafficStreams() *traffic.StreamStore {
+	g.cap.mu.Lock()
+	defer g.cap.mu.Unlock()
+	if g.cap.streams == nil {
+		g.cap.streams = traffic.NewStreamStore(0, 0)
+	}
+	return g.cap.streams
+}
 
 // TrafficRequest is phone_traffic.
 type TrafficRequest struct {
@@ -58,6 +173,374 @@ type TrafficRequest struct {
 	Since     string
 	SinceStep int
 	Limit     int
+}
+
+// TestStudioTraffic is a redacted snapshot for Superman's desktop Test
+// Studio. It deliberately exposes only the bounded in-memory capture; it is
+// not a second traffic store and it does not expose credentials.
+type TestStudioTraffic struct {
+	ID               string
+	Start            time.Time
+	StepIndex        int
+	StepText         string
+	Method           string
+	Protocol         string
+	URL              string
+	Host             string
+	Status           int
+	Decrypted        bool
+	Failed           bool
+	Note             string
+	RequestHeaders   []string
+	ResponseHeaders  []string
+	RequestTrailers  []string
+	ResponseTrailers []string
+	TLS              *traffic.TLSInfo
+	RequestBody      string
+	ResponseBody     string
+	RequestType      string
+	ResponseType     string
+	ResponseCut      bool
+	RequestCut       bool
+	WebSocket        bool
+	Frames           []TestStudioWebSocketFrame
+	Messages         []TestStudioWebSocketMessage
+}
+
+type TestStudioWebSocketFrame struct {
+	At         time.Time
+	FromClient bool
+	Opcode     byte
+	Payload    string
+	Binary     bool
+	Cut        bool
+}
+
+type TestStudioWebSocketMessage struct {
+	At         time.Time
+	FromClient bool
+	Opcode     byte
+	Payload    string
+	FrameCount int
+	Compressed bool
+	Cut        bool
+}
+
+// TestStudioTrafficStream is the local desktop view of a raw TCP/UDP
+// conversation. It deliberately stays out of phone_traffic: the MCP result
+// remains request-oriented and bounded, while Test Studio can show the
+// transparent adapter's stream evidence beside HTTP traffic.
+type TestStudioTrafficStream struct {
+	ID          string
+	Start       time.Time
+	End         time.Time
+	Network     string
+	Client      string
+	Destination string
+	Sent        int64
+	Received    int64
+	Failed      bool
+	Note        string
+	Chunks      []TestStudioTrafficStreamChunk
+}
+
+type TestStudioTrafficStreamChunk struct {
+	At         time.Time
+	FromClient bool
+	Payload    string
+	Binary     bool
+	Cut        bool
+}
+
+// TestStudioTrafficSnapshot returns the requests captured for one device
+// since the supplied time. Bodies are redacted before they leave the gateway.
+// WebSocket upgrades are represented as one connection row with bounded
+// client/server frames when the proxy observes the upgrade.
+func (g *Gateway) TestStudioTrafficSnapshot(deviceID string, since time.Time, bodies bool) []TestStudioTraffic {
+	return g.testStudioTrafficSnapshot(deviceID, since, bodies, true)
+}
+
+// TestStudioTrafficSnapshotForDisplay is the desktop owner's explicit local
+// view. The MCP-facing phone_traffic result remains redacted; this method is
+// only used after the local Test Studio switches raw data on.
+func (g *Gateway) TestStudioTrafficSnapshotForDisplay(deviceID string, since time.Time, bodies bool, redact bool) []TestStudioTraffic {
+	return g.testStudioTrafficSnapshot(deviceID, since, bodies, redact)
+}
+
+// TestStudioTrafficDetailForDisplay returns one local desktop request. It
+// avoids walking and decoding every retained body when the live panel only
+// has one row expanded.
+func (g *Gateway) TestStudioTrafficDetailForDisplay(deviceID, requestID string, bodies, redact bool) (TestStudioTraffic, bool) {
+	if g.cap.store == nil || requestID == "" {
+		return TestStudioTraffic{}, false
+	}
+	requests := g.cap.store.Requests(traffic.Query{Device: deviceID})
+	var request traffic.Request
+	found := false
+	for _, candidate := range requests {
+		if candidate.ID == requestID {
+			request, found = candidate, true
+			break
+		}
+	}
+	if !found {
+		return TestStudioTraffic{}, false
+	}
+	return g.testStudioTrafficItem(deviceID, request, g.testStudioTrafficSteps(deviceID), bodies, redact), true
+}
+
+// TestStudioTrafficStreamsSnapshot returns the bounded raw TCP/UDP sessions
+// for the local owner's always-on traffic panel. It is intentionally not an
+// MCP method and therefore does not change the redaction contract of
+// phone_traffic.
+func (g *Gateway) TestStudioTrafficStreamsSnapshot(deviceID string) []TestStudioTrafficStream {
+	g.cap.mu.Lock()
+	streams := g.cap.streams
+	g.cap.mu.Unlock()
+	if streams == nil {
+		return nil
+	}
+	flows := streams.Flows(deviceID)
+	out := make([]TestStudioTrafficStream, 0, len(flows))
+	for _, flow := range flows {
+		item := TestStudioTrafficStream{
+			ID: flow.ID, Start: flow.Start, End: flow.End, Network: flow.Network,
+			Client: flow.Client.String(), Destination: flow.Destination,
+			Sent: flow.Sent, Received: flow.Received, Failed: flow.Failed, Note: flow.Note,
+		}
+		for _, chunk := range flow.Chunks {
+			part := TestStudioTrafficStreamChunk{At: chunk.At, FromClient: chunk.FromClient, Cut: chunk.Cut}
+			part.Binary = !mostlyText(chunk.Payload)
+			if part.Binary {
+				part.Payload = fmt.Sprintf("<binary %d bytes>", len(chunk.Payload))
+			} else {
+				part.Payload = string(chunk.Payload)
+			}
+			item.Chunks = append(item.Chunks, part)
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func mostlyText(payload []byte) bool {
+	if len(payload) == 0 || !utf8.Valid(payload) {
+		return false
+	}
+	for _, b := range payload {
+		if b < 0x09 || (b > 0x0d && b < 0x20) {
+			return false
+		}
+	}
+	return true
+}
+
+// TestStudioExportTraffic exports the local owner's retained traffic. It is
+// deliberately separate from phone_traffic: MCP results stay bounded and
+// redacted, while the desktop can save a raw HAR/JSON artifact for debugging.
+func (g *Gateway) TestStudioExportTraffic(deviceID, format string, bodies, redact bool) ([]byte, error) {
+	if g.cap.store == nil {
+		return nil, errors.New("traffic store is not ready")
+	}
+	var out bytes.Buffer
+	q := traffic.Query{Device: deviceID}
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "har":
+		if err := g.cap.store.ExportHAR(&out, q, bodies, redact); err != nil {
+			return nil, err
+		}
+	case "json", "flow":
+		if err := g.cap.store.ExportJSON(&out, q, bodies, redact); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, fmt.Errorf("unsupported traffic export format %q", format)
+	}
+	return out.Bytes(), nil
+}
+
+// TestStudioExportStreams exports the local owner's retained raw TCP/UDP
+// sessions using the versioned stream bundle format.
+func (g *Gateway) TestStudioExportStreams(deviceID string, redact bool) ([]byte, error) {
+	g.cap.mu.Lock()
+	streams := g.cap.streams
+	g.cap.mu.Unlock()
+	if streams == nil {
+		return nil, errors.New("traffic stream store is not ready")
+	}
+	var out bytes.Buffer
+	if err := streams.ExportJSON(&out, deviceID, redact); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// TestStudioImportTraffic imports a Superman HTTP flow bundle into the local
+// bounded store. IDs are regenerated by Store.ImportFlowBundle.
+func (g *Gateway) TestStudioImportTraffic(data []byte) ([]string, error) {
+	g.cap.mu.Lock()
+	store := g.cap.store
+	g.cap.mu.Unlock()
+	if store == nil {
+		return nil, errors.New("traffic store is not ready")
+	}
+	bundle, err := traffic.DecodeFlowBundle(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	return store.ImportFlowBundle(bundle), nil
+}
+
+// TestStudioImportStreams imports a Superman TCP/UDP stream bundle into the
+// local bounded stream store. IDs are regenerated by StreamStore.
+func (g *Gateway) TestStudioImportStreams(data []byte) ([]string, error) {
+	g.cap.mu.Lock()
+	streams := g.cap.streams
+	g.cap.mu.Unlock()
+	if streams == nil {
+		return nil, errors.New("traffic stream store is not ready")
+	}
+	bundle, err := traffic.DecodeStreamBundle(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	return streams.ImportStreamBundle(bundle), nil
+}
+
+// TestStudioReplayTraffic replays one retained local HTTP flow through the
+// caller-provided transport. It is never exposed as an agent tool.
+func (g *Gateway) TestStudioReplayTraffic(ctx context.Context, deviceID, requestID string, tr http.RoundTripper) traffic.ReplayResult {
+	if g.cap.store == nil {
+		return traffic.ReplayResult{RequestID: requestID, Err: errors.New("traffic store is not ready")}
+	}
+	return g.cap.store.Replay(ctx, deviceID, requestID, traffic.ReplayOptions{Transport: tr})
+}
+
+// TestStudioReplayResponse serves one retained response through the local
+// owner-controlled replay path without contacting the network.
+func (g *Gateway) TestStudioReplayResponse(deviceID, requestID string, req *http.Request) (*http.Response, error) {
+	if g.cap.store == nil {
+		return nil, errors.New("traffic store is not ready")
+	}
+	return g.cap.store.ReplayResponse(deviceID, requestID, req)
+}
+
+// TestStudioReplayWebSocket replays one retained WebSocket flow through the
+// local owner-controlled transport path. The handshake and message payloads
+// stay bounded by the traffic store; the operation is not exposed as an MCP
+// agent tool.
+func (g *Gateway) TestStudioReplayWebSocket(ctx context.Context, deviceID, requestID string, opt traffic.WebSocketReplayOptions) traffic.WebSocketReplayResult {
+	if g.cap.store == nil {
+		return traffic.WebSocketReplayResult{RequestID: requestID, Err: errors.New("traffic store is not ready")}
+	}
+	return g.cap.store.ReplayWebSocket(ctx, deviceID, requestID, opt)
+}
+
+// TestStudioReplayStream replays one retained raw TCP/UDP flow through the
+// local owner-controlled transport path.
+func (g *Gateway) TestStudioReplayStream(ctx context.Context, deviceID, streamID string, opt traffic.StreamReplayOptions) traffic.StreamReplayResult {
+	g.cap.mu.Lock()
+	streams := g.cap.streams
+	g.cap.mu.Unlock()
+	if streams == nil {
+		return traffic.StreamReplayResult{ID: streamID, Err: errors.New("stream store is not ready")}
+	}
+	return streams.Replay(ctx, deviceID, streamID, opt)
+}
+
+func (g *Gateway) testStudioTrafficSnapshot(deviceID string, since time.Time, bodies, redact bool) []TestStudioTraffic {
+	if g.cap.store == nil {
+		return nil
+	}
+	requests := g.cap.store.Requests(traffic.Query{Device: deviceID, From: since})
+	steps := g.testStudioTrafficSteps(deviceID)
+	out := make([]TestStudioTraffic, 0, len(requests))
+	for _, request := range requests {
+		out = append(out, g.testStudioTrafficItem(deviceID, request, steps, bodies, redact))
+	}
+	return out
+}
+
+func (g *Gateway) testStudioTrafficSteps(deviceID string) []StepView {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if device := g.devices[deviceID]; device != nil && device.lease != nil {
+		return append([]StepView(nil), device.lease.task.steps...)
+	}
+	return nil
+}
+
+func (g *Gateway) testStudioTrafficItem(deviceID string, request traffic.Request, steps []StepView, bodies, redact bool) TestStudioTraffic {
+	item := TestStudioTraffic{ID: request.ID, Start: request.Start, Method: request.Method, Protocol: request.Protocol,
+		URL: request.URL, Host: request.Host, Status: request.Status, Decrypted: request.Decrypted,
+		Failed: request.Failed, Note: request.Note, WebSocket: request.WebSocket, TLS: request.TLS}
+	item.StepIndex, item.StepText = stepAt(steps, request.Start)
+	requestHeaders := request.Headers
+	responseHeaders := request.ResponseHeaders
+	if redact {
+		item.URL = traffic.RedactURL(item.URL)
+		item.Note = traffic.RedactText(item.Note)
+		requestHeaders = traffic.RedactHeaders(requestHeaders)
+		responseHeaders = traffic.RedactHeaders(responseHeaders)
+	}
+	for _, header := range requestHeaders {
+		item.RequestHeaders = append(item.RequestHeaders, header.Name+": "+header.Value)
+	}
+	for _, header := range responseHeaders {
+		item.ResponseHeaders = append(item.ResponseHeaders, header.Name+": "+header.Value)
+	}
+	for _, header := range request.RequestTrailers {
+		item.RequestTrailers = append(item.RequestTrailers, header.Name+": "+header.Value)
+	}
+	for _, header := range request.ResponseTrailers {
+		item.ResponseTrailers = append(item.ResponseTrailers, header.Name+": "+header.Value)
+	}
+	if bodies {
+		if captured, err := g.cap.store.Bodies(deviceID, request.ID, traffic.BodyMax); err == nil {
+			item.RequestCut, item.ResponseCut = captured.RequestCut, captured.ResponseCut
+			item.RequestType = captured.RequestType
+			item.ResponseType = captured.ResponseType
+			if len(captured.Request) > 0 {
+				if redact {
+					item.RequestBody, _ = traffic.RedactBody(captured.RequestType, captured.Request)
+				} else {
+					item.RequestBody = string(captured.Request)
+				}
+			}
+			if len(captured.Response) > 0 {
+				if redact {
+					item.ResponseBody, _ = traffic.RedactBody(captured.ResponseType, captured.Response)
+				} else {
+					item.ResponseBody = string(captured.Response)
+				}
+			}
+		}
+	}
+	for _, frame := range request.Frames {
+		ws := TestStudioWebSocketFrame{At: frame.At, FromClient: frame.FromClient, Opcode: frame.Opcode, Cut: frame.Cut}
+		ws.Binary = frame.Opcode == 2
+		if ws.Binary {
+			ws.Payload = fmt.Sprintf("<binary %d bytes>", len(frame.Payload))
+		} else if redact {
+			ws.Payload = traffic.RedactText(string(frame.Payload))
+		} else {
+			ws.Payload = string(frame.Payload)
+		}
+		item.Frames = append(item.Frames, ws)
+	}
+	for _, message := range request.Messages {
+		ws := TestStudioWebSocketMessage{At: message.At, FromClient: message.FromClient,
+			Opcode: message.Opcode, FrameCount: message.FrameCount, Compressed: message.Compressed, Cut: message.Cut}
+		if message.Opcode == 2 {
+			ws.Payload = fmt.Sprintf("<binary %d bytes>", len(message.Payload))
+		} else if redact {
+			ws.Payload = traffic.RedactText(string(message.Payload))
+		} else {
+			ws.Payload = string(message.Payload)
+		}
+		item.Messages = append(item.Messages, ws)
+	}
+	return item
 }
 
 // Bounds of a phone_traffic result.
@@ -122,6 +605,8 @@ func (g *Gateway) SetTraffic(deviceID string, on bool) error {
 		g.trafficOn[d.id] = true
 	} else {
 		delete(g.trafficOn, d.id)
+		delete(g.trafficMonitor, d.id)
+		delete(g.trafficInsecureTLS, d.id)
 		delete(g.trafficRoute, d.id)
 		if l := d.lease; l != nil {
 			l.trafficGranted, l.trafficBodiesGranted = false, false
@@ -131,6 +616,64 @@ func (g *Gateway) SetTraffic(deviceID string, on bool) error {
 	if g.store != nil {
 		id := d.id
 		g.rec.do(func(ctx context.Context) error { return g.store.SetDeviceTraffic(ctx, id, on) })
+	}
+	g.mu.Unlock()
+	g.captureSoon()
+	g.emit(Event{Kind: EventDevices, DeviceID: d.id})
+	return nil
+}
+
+// SetTrafficAllowInvalidTLS enables the local internal-test mode that lets
+// the upstream connection continue when its certificate does not contain the
+// hostname or IP address the app used. It does not weaken the phone-side CA
+// check and is never exposed through the agent/MCP API.
+func (g *Gateway) SetTrafficAllowInvalidTLS(deviceID string, on bool) error {
+	d, err := g.device(deviceID)
+	if err != nil {
+		return err
+	}
+	g.mu.Lock()
+	if on && !g.trafficOn[d.id] {
+		g.mu.Unlock()
+		return ErrTrafficOff
+	}
+	if on {
+		g.trafficInsecureTLS[d.id] = true
+	} else {
+		delete(g.trafficInsecureTLS, d.id)
+	}
+	g.mu.Unlock()
+	g.emit(Event{Kind: EventDevices, DeviceID: d.id})
+	return nil
+}
+
+// TrafficAllowInvalidTLS reports the local internal-test mode for a phone.
+func (g *Gateway) TrafficAllowInvalidTLS(deviceID string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.trafficInsecureTLS[deviceID]
+}
+
+// SetTrafficMonitor enables the owner's local always-on capture for a phone.
+// It is separate from the agent permission switch: MCP remains task-scoped,
+// while the desktop panel can observe manual phone operations.
+func (g *Gateway) SetTrafficMonitor(deviceID string, on bool) error {
+	d, err := g.device(deviceID)
+	if err != nil {
+		return err
+	}
+	g.mu.Lock()
+	if on {
+		if !g.trafficOn[d.id] {
+			g.mu.Unlock()
+			return errors.New("network traffic is disabled for this phone")
+		}
+		g.trafficMonitor[d.id] = true
+	} else {
+		delete(g.trafficMonitor, d.id)
+		if d.lease == nil {
+			g.dropTraffic(d.id)
+		}
 	}
 	g.mu.Unlock()
 	g.captureSoon()

@@ -12,7 +12,7 @@ import (
 // still works, so the agent can leave. Other apps are not blocked by it.
 func TestSupermanScreenBlocked(t *testing.T) {
 	e := Default()
-	for _, pkg := range []string{"app.pinky.companion", "app.pinky.companion.dev"} {
+	for _, pkg := range []string{"app.superman.companion", "app.superman.companion.dev"} {
 		superman := screen.App{ID: pkg, Name: "Superman"}
 		if rule, blocked := e.Blocked(superman); !blocked || rule != RuleSupermanApps {
 			t.Fatalf("Blocked(%s) = %q, %v", pkg, rule, blocked)
@@ -38,7 +38,7 @@ func TestSupermanScreenBlocked(t *testing.T) {
 			t.Errorf("home on %s: %+v", pkg, v)
 		}
 	}
-	for _, other := range []string{"app.pinky.companionx", "app.superman.standalone", "com.android.settings"} {
+	for _, other := range []string{"app.superman.companionx", "app.superman.standalone", "com.android.settings"} {
 		if _, blocked := e.Blocked(screen.App{ID: other}); blocked {
 			t.Errorf("%s is blocked", other)
 		}

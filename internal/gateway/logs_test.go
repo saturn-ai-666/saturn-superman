@@ -21,7 +21,7 @@ func newLogsGateway(t *testing.T) (*Gateway, *fake.Device) {
 	dev := fake.NewDevice("pixel", "Pixel 9")
 	dev.AddApp(driver.App{ID: crashTest, Name: "Crash Test"})
 	dev.AddApp(driver.App{ID: "com.example.mybank", Name: "My Bank"})
-	dev.AddApp(driver.App{ID: "app.pinky.companion", Name: "Superman"})
+	dev.AddApp(driver.App{ID: "app.superman.companion", Name: "Superman"})
 	dev.AddApp(driver.App{ID: "com.example.notes", Name: "Notes Two"})
 	pol := testPolicy(t)
 	pol.AddApps(policy.CatFinance, policy.CategoryEntries{IDs: []string{"com.example.mybank"}})
@@ -157,7 +157,7 @@ func TestPhoneLogsRefused(t *testing.T) {
 	ctx := context.Background()
 	g, dev := newLogsGateway(t)
 	dev.SetDevBuild(crashTest, true)
-	dev.SetDevBuild("app.pinky.companion", true)
+	dev.SetDevBuild("app.superman.companion", true)
 	s, _ := connect(t, g, "Look around")
 	for app, rule := range map[string]string{"My Bank": "Finance apps", "Settings": policy.RuleAppLogs, "Superman": policy.RuleSupermanApps} {
 		res := s.Logs(ctx, LogsRequest{App: app})

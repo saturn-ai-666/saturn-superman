@@ -21,6 +21,7 @@ import (
 	"github.com/saturn-ai-666/saturn-superman/internal/gateway"
 	"github.com/saturn-ai-666/saturn-superman/internal/pilot"
 	"github.com/saturn-ai-666/saturn-superman/internal/schedule"
+	"github.com/saturn-ai-666/saturn-superman/internal/screen"
 	"github.com/saturn-ai-666/saturn-superman/internal/secret"
 	"github.com/saturn-ai-666/saturn-superman/internal/telemetry"
 	"github.com/saturn-ai-666/saturn-superman/internal/update"
@@ -434,13 +435,25 @@ type app struct {
 	shotOpen string
 	panelMax int // the floating panel's height at most, on its display
 
-	noting   map[string]bool   // needs whose Deny with a note is open
-	notes    map[string]string // the notes
-	details  map[string]bool   // tasks whose technical details show
-	answered []answer          // recent answers the approval panel shows
-	panelIdx int               // the approval the floating panel shows
-	notified map[string]bool   // needs a notification went out for
-	seenNeed map[string]bool
+	noting               map[string]bool   // needs whose Deny with a note is open
+	notes                map[string]string // the notes
+	details              map[string]bool   // tasks whose technical details show
+	trafficDetails       map[string]bool   // expanded request rows in a running task
+	trafficRaw           map[string]bool   // local-only raw traffic display per phone
+	trafficPanelOpen     map[string]bool   // the local HTTP panel is expanded per phone
+	trafficFilter        map[string]string
+	trafficMode          map[string]int            // 0 all requests, 1 grouped by operation step
+	trafficTLSBusy       map[string]bool           // changing the local upstream TLS mode
+	trafficFocus         bool                      // collapse the left navigation for the HTTP panel
+	controlTrees         map[string]*screen.Screen // latest local control tree by phone
+	controlTreeBusy      map[string]bool
+	controlTreeRequested map[string]bool
+	controlTreeErr       map[string]string
+	mappingState         map[string]testStudioMappingState
+	answered             []answer        // recent answers the approval panel shows
+	panelIdx             int             // the approval the floating panel shows
+	notified             map[string]bool // needs a notification went out for
+	seenNeed             map[string]bool
 
 	settings Settings
 	// reported is what the next change reports as the settings before it:
@@ -574,7 +587,9 @@ func newApp(api gateway.API, opt Options) *app {
 		api: api, opt: opt, ctx: ctx, end: end,
 		sel:     "",
 		mirrors: map[string]*mirror{}, shots: map[string]*mg.Bitmap{},
-		noting: map[string]bool{}, notes: map[string]string{}, details: map[string]bool{},
+		noting: map[string]bool{}, notes: map[string]string{}, details: map[string]bool{}, trafficDetails: map[string]bool{}, trafficRaw: map[string]bool{},
+		trafficPanelOpen: map[string]bool{}, trafficFilter: map[string]string{}, trafficMode: map[string]int{}, trafficTLSBusy: map[string]bool{},
+		controlTrees: map[string]*screen.Screen{}, controlTreeBusy: map[string]bool{}, controlTreeRequested: map[string]bool{}, controlTreeErr: map[string]string{}, mappingState: map[string]testStudioMappingState{},
 		notified: map[string]bool{}, seenNeed: map[string]bool{}, unlocks: map[string]bool{}, more: map[string]bool{},
 		callQueue:  map[string]chan func(){},
 		mediaCache: map[string]*mediaEntry{}, previews: map[string]bool{},

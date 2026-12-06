@@ -1,6 +1,6 @@
 #!/bin/sh
 # Publishes a release that scripts/dist.sh built and `release manifest`
-# finished (latest.json, the cask superman.rb, SHA256SUMS), for the release
+# finished (latest.json and SHA256SUMS), for the release
 # workflow and scripts/release.sh (see docs/RELEASING.md):
 #
 #   scripts/publish.sh <dir>
@@ -8,13 +8,11 @@
 # It creates the GitHub release v<version> in RELEASES_REPO as a draft,
 # uploads every file in <dir> to it, latest.json last, and publishes it:
 # as the latest release, unless a newer one is out already, so that
-# releases/latest/download/latest.json (and superman.rb, which the Homebrew
-# tap takes) is always the newest version's. A release that is published
-# already keeps its files.
+# releases/latest/download/latest.json is always the newest version's. A
+# release that is published already keeps its files.
 #
 # Environment:
 #   RELEASES_REPO  the repository of the releases (saturn-ai-666/saturn-superman)
-#   TAP_REPO       the Homebrew tap the release page names (DIYgod/homebrew-tap)
 #   GH_TOKEN       for gh, which must be able to write RELEASES_REPO
 #                  (default: gh's own login)
 set -eu
@@ -23,9 +21,6 @@ dir=${1:?usage: scripts/publish.sh <dir>}
 case $dir in /*) ;; *) dir=$(pwd)/$dir ;; esac
 cd "$(dirname "$0")/.."
 repo=${RELEASES_REPO:-saturn-ai-666/saturn-superman}
-tap=${TAP_REPO:-DIYgod/homebrew-tap}
-# brew's name of the tap: DIYgod/homebrew-tap is diygod/tap.
-tapname=$(printf '%s/%s' "${tap%%/*}" "${tap#*/homebrew-}" | tr '[:upper:]' '[:lower:]')
 
 say() { printf '==> %s\n' "$*" >&2; }
 die() {
@@ -50,8 +45,8 @@ tag=v$version
 
 ---
 
-**macOS:** \`brew install --cask $tapname/superman\`, or the \`.dmg\` for your Mac below (\`arm64\` for Apple silicon, \`amd64\` for Intel).
 **Windows:** \`superman-setup-$version-amd64.exe\`. **Linux:** \`superman_${version}_amd64.deb\`, or \`superman-$version-linux-amd64.tar.gz\`.
+**Android:** \`superman-android.apk\`.
 **Claude Desktop:** with Superman installed, open \`superman-$version.mcpb\` to add Superman to Claude Desktop as an extension; Settings › Agents in Superman connects Claude Code, Codex, Cursor and others with a click.
 EOF
 } >"$work/notes.md"

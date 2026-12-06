@@ -184,7 +184,7 @@ func TestDeviceAppLogs(t *testing.T) {
 	}
 
 	// Superman's own app is never read.
-	if _, err := d.AppLogs(ctx, driver.LogQuery{App: driver.App{ID: "app.pinky.companion"}}); err == nil {
+	if _, err := d.AppLogs(ctx, driver.LogQuery{App: driver.App{ID: "app.superman.companion"}}); err == nil {
 		t.Fatal("read the logs of Superman on the phone")
 	}
 }

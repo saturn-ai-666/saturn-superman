@@ -20,7 +20,7 @@ import (
 func (a *app) newTray() {
 	img, template := assets.TrayColor, false
 	if runtime.GOOS == "darwin" {
-		img, template = assets.TrayTemplate, true
+		img, template = assets.TrayTemplate, false
 	}
 	t, err := mygo.NewTray(mygo.TrayOptions{ID: "superman", Icon: img, IconIsTemplate: template, ToolTip: "Superman"})
 	if err != nil {

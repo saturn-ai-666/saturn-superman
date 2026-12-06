@@ -7,10 +7,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
+	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -24,6 +28,7 @@ import (
 	"github.com/saturn-ai-666/saturn-superman/internal/secret"
 	"github.com/saturn-ai-666/saturn-superman/internal/tailnet"
 	"github.com/saturn-ai-666/saturn-superman/internal/telemetry"
+	"github.com/saturn-ai-666/saturn-superman/internal/traffic"
 	"github.com/saturn-ai-666/saturn-superman/internal/update"
 	"github.com/saturn-ai-666/saturn-superman/internal/webmirror"
 	"github.com/saturn-ai-666/saturn-superman/ui"
@@ -125,11 +130,19 @@ func runDaemon(args []string) error {
 
 // gatewayConfig is what the daemon and the app share.
 type gatewayConfig struct {
-	Fake            bool
-	ApprovalTimeout time.Duration
-	IdleTimeout     time.Duration
-	NoScreenshots   bool
-	Log             *slog.Logger
+	Fake                        bool
+	ApprovalTimeout             time.Duration
+	IdleTimeout                 time.Duration
+	NoScreenshots               bool
+	TrafficTransparent          bool
+	TrafficTransparentIP        string
+	TrafficTransparentFilter    string
+	TrafficTransparentTCPPort   int
+	TrafficTransparentUDPPort   int
+	TrafficTransparentHTTP3Port int
+	TrafficUpstreamProxy        string
+	TrafficPlugins              []string
+	Log                         *slog.Logger
 	// PIN hands out a phone's saved PIN for unlocking from the computer;
 	// nil turns that off (the daemon has no one to confirm it).
 	PIN func(ctx context.Context, deviceID string) (string, error)
@@ -146,6 +159,32 @@ func (c *gatewayConfig) flags(fs *flag.FlagSet) {
 	fs.DurationVar(&c.ApprovalTimeout, "approval-timeout", 60*time.Second, "how long the person has to answer an approval")
 	fs.DurationVar(&c.IdleTimeout, "idle-timeout", 10*time.Minute, "end a lease after this long without calls")
 	fs.BoolVar(&c.NoScreenshots, "no-screenshots", false, "do not store before and after screenshots of each step")
+	fs.BoolVar(&c.TrafficTransparent, "traffic-transparent", false, "enable privileged transparent TCP/UDP/QUIC capture (WinDivert on Windows, REDIRECT/TPROXY on Linux, PF on macOS)")
+	fs.StringVar(&c.TrafficTransparentIP, "traffic-transparent-ip", "", "local interface IP for transparent capture (optional)")
+	fs.StringVar(&c.TrafficTransparentFilter, "traffic-transparent-filter", "", "WinDivert filter override on Windows; ignored by Linux/macOS PF")
+	fs.IntVar(&c.TrafficTransparentTCPPort, "traffic-transparent-tcp-port", 0, "Linux/macOS transparent TCP listener port (optional)")
+	fs.IntVar(&c.TrafficTransparentUDPPort, "traffic-transparent-udp-port", 0, "Linux/macOS transparent UDP listener port (optional)")
+	fs.IntVar(&c.TrafficTransparentHTTP3Port, "traffic-transparent-http3-port", 0, "Linux/macOS transparent HTTP/3 listener port (optional)")
+	fs.StringVar(&c.TrafficUpstreamProxy, "traffic-upstream-proxy", "", "HTTP upstream proxy URL for HTTP/HTTPS traffic (for example http://127.0.0.1:8080)")
+	fs.Var((*stringList)(&c.TrafficPlugins), "traffic-plugin", "load a Python mitmproxy-style addon (.py); repeat for multiple addons")
+}
+
+type stringList []string
+
+func (s *stringList) String() string {
+	if s == nil {
+		return ""
+	}
+	return strings.Join(*s, ",")
+}
+
+func (s *stringList) Set(value string) error {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return errors.New("traffic-plugin path is empty")
+	}
+	*s = append(*s, value)
+	return nil
 }
 
 func newLogger(w *os.File, verbose bool) *slog.Logger {
@@ -179,6 +218,25 @@ type runningGateway struct {
 // gateway with real or fake phones.
 func startGateway(c gatewayConfig) (*runningGateway, error) {
 	log := c.Log
+	var transparentIP netip.Addr
+	if c.TrafficTransparentIP != "" {
+		var err error
+		transparentIP, err = netip.ParseAddr(c.TrafficTransparentIP)
+		if err != nil {
+			return nil, fmt.Errorf("traffic-transparent-ip: %w", err)
+		}
+	}
+	var upstreamProxy *url.URL
+	if c.TrafficUpstreamProxy != "" {
+		parsed, err := url.Parse(c.TrafficUpstreamProxy)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			if err == nil {
+				err = fmt.Errorf("expected http:// or https:// URL with host")
+			}
+			return nil, fmt.Errorf("traffic-upstream-proxy: %w", err)
+		}
+		upstreamProxy = parsed
+	}
 	dirs, err := api.DefaultDirs()
 	if err != nil {
 		return nil, err
@@ -216,13 +274,24 @@ func startGateway(c gatewayConfig) (*runningGateway, error) {
 		ApprovalTimeout: c.ApprovalTimeout, IdleTimeout: c.IdleTimeout, NoScreenshots: c.NoScreenshots,
 		// Fake phones cannot hurt anything, so agents need no first approval
 		// and socket clients may answer approvals (for scripted tests).
-		TrustNewAgents:  c.Fake,
-		PIN:             c.PIN,
-		UnlockWindowPIN: c.UnlockWindowPIN,
-		TrafficKeys:     trafficKeys(c.Fake),
-		TrafficTailnet:  trafficTailnet(c.Fake),
+		TrustNewAgents:     c.Fake,
+		PIN:                c.PIN,
+		UnlockWindowPIN:    c.UnlockWindowPIN,
+		TrafficKeys:        trafficKeys(c.Fake),
+		TrafficTailnet:     trafficTailnet(c.Fake),
+		TrafficTransparent: c.TrafficTransparent, TrafficTransparentIP: transparentIP,
+		TrafficTransparentFilter:    c.TrafficTransparentFilter,
+		TrafficTransparentTCPPort:   c.TrafficTransparentTCPPort,
+		TrafficTransparentUDPPort:   c.TrafficTransparentUDPPort,
+		TrafficTransparentHTTP3Port: c.TrafficTransparentHTTP3Port,
+		TrafficUpstreamProxy:        upstreamProxy,
 	})
 	if err != nil {
+		ln.Close()
+		return nil, err
+	}
+	if err := startConfiguredTrafficPlugins(g, c.TrafficPlugins); err != nil {
+		g.Close()
 		ln.Close()
 		return nil, err
 	}
@@ -239,6 +308,68 @@ func startGateway(c gatewayConfig) (*runningGateway, error) {
 	gatewayUp(dirs, c.Fake, log)
 	return &runningGateway{Dirs: dirs, DataDir: dataDir, Policy: pol, G: g, Remote: newRemoteAgents(m, tok, log), MCP: m,
 		Mirror: newWebMirror(g, log), ln: ln, srv: srv, log: log}, nil
+}
+
+func startConfiguredTrafficPlugins(g *gateway.Gateway, addons []string) error {
+	if len(addons) == 0 {
+		return nil
+	}
+	runner, err := findTrafficPluginRunner()
+	if err != nil {
+		return err
+	}
+	python, err := findPython()
+	if err != nil {
+		return err
+	}
+	for i, addon := range addons {
+		path, err := filepath.Abs(strings.TrimSpace(addon))
+		if err != nil {
+			return fmt.Errorf("traffic-plugin %q: %w", addon, err)
+		}
+		info, statErr := os.Stat(path)
+		if statErr != nil {
+			return fmt.Errorf("traffic-plugin %q: %w", addon, statErr)
+		}
+		if info.IsDir() {
+			return fmt.Errorf("traffic-plugin %q: path is a directory", addon)
+		}
+		name := fmt.Sprintf("python-addon-%d-%s", i+1, filepath.Base(path))
+		if _, err := g.StartTrafficProcessPlugin(context.Background(), name, traffic.ProcessPluginOptions{
+			Command: python,
+			Args:    []string{runner, "--addon", path},
+			Dir:     filepath.Dir(path),
+		}); err != nil {
+			return fmt.Errorf("traffic-plugin %q: %w", addon, err)
+		}
+	}
+	return nil
+}
+
+func findPython() (string, error) {
+	for _, name := range []string{"python", "python3", "py"} {
+		if path, err := exec.LookPath(name); err == nil {
+			return path, nil
+		}
+	}
+	return "", errors.New("traffic-plugin: Python was not found; install Python or omit --traffic-plugin")
+}
+
+func findTrafficPluginRunner() (string, error) {
+	var candidates []string
+	if executable, err := os.Executable(); err == nil {
+		dir := filepath.Dir(executable)
+		candidates = append(candidates, filepath.Join(dir, "superman_mitmproxy_runner.py"), filepath.Join(dir, "scripts", "superman_mitmproxy_runner.py"))
+	}
+	if working, err := os.Getwd(); err == nil {
+		candidates = append(candidates, filepath.Join(working, "scripts", "superman_mitmproxy_runner.py"))
+	}
+	for _, candidate := range candidates {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate, nil
+		}
+	}
+	return "", errors.New("traffic-plugin: superman_mitmproxy_runner.py was not found next to Superman or in scripts")
 }
 
 // Serve answers agents and clients on the socket until ctx ends.

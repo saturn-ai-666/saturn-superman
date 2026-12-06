@@ -257,7 +257,7 @@ func writeArchives(t *testing.T, dir, version string) {
 			t.Fatal(err)
 		}
 	}
-	writeAPK(t, filepath.Join(dir, androidAPK), `{"package":"app.pinky.companion","version_name":"`+version+`","version_code":1070}`)
+	writeAPK(t, filepath.Join(dir, androidAPK), `{"package":"app.superman.companion","version_name":"`+version+`","version_code":1070}`)
 }
 
 // writeAPK writes a zip with assets/superman-companion.json, as an APK has it.
@@ -280,6 +280,36 @@ func writeAPK(t *testing.T, path, info string) {
 	}
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestManifestWithoutAppleArchives(t *testing.T) {
+	dir := t.TempDir()
+	version := "2026.1107.1"
+	for _, platform := range []string{"windows-amd64", "linux-amd64"} {
+		if err := os.WriteFile(filepath.Join(dir, archiveName(platform, version)), []byte(platform), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeAPK(t, filepath.Join(dir, androidAPK), `{"package":"app.superman.companion","version_code":1070}`)
+
+	if err := runManifest([]string{"-dir", dir, "-version", version, "-notes", "- One."}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := readManifest(filepath.Join(dir, "latest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Assets) != 3 {
+		t.Errorf("Android/Windows/Linux manifest = %+v", m.Assets)
+	}
+	for _, platform := range []string{"darwin-arm64", "darwin-amd64"} {
+		if _, ok := m.Assets[platform]; ok {
+			t.Errorf("Apple asset %s unexpectedly published", platform)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, caskFile)); !os.IsNotExist(err) {
+		t.Errorf("Apple cask was published: %v", err)
 	}
 }
 
@@ -397,7 +427,7 @@ func TestManifestAndCask(t *testing.T) {
 	if m, missing, err := BuildManifest(dir, "2026.1107.1", "saturn-ai-666/saturn-superman", "- One.", now, true); err != nil || len(m.Assets) != 4 || len(missing) != 1 || missing[0] != androidAPK {
 		t.Errorf("partial BuildManifest without the APK = %+v, %v, %v", m, missing, err)
 	}
-	writeAPK(t, filepath.Join(dir, androidAPK), `{"package":"app.pinky.companion"}`)
+	writeAPK(t, filepath.Join(dir, androidAPK), `{"package":"app.superman.companion"}`)
 	if _, _, err := BuildManifest(dir, "2026.1107.1", "saturn-ai-666/saturn-superman", "- One.", now, true); err == nil || !strings.Contains(err.Error(), "version_code") {
 		t.Errorf("BuildManifest with an APK without a versionCode: %v", err)
 	}

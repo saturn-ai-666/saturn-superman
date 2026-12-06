@@ -135,7 +135,7 @@ type harness struct {
 func newHarness(t *testing.T, tune ...func(*Options)) *harness {
 	t.Helper()
 	dev := demo.NewDevice("pixel", "Pixel 9", driver.Android)
-	dev.AddApp("app.pinky.companion", "Superman")
+	dev.AddApp("app.superman.companion", "Superman")
 	h := &harness{dev: dev, api: &model{}}
 	srv := httptest.NewServer(h.api)
 	h.url = srv.URL

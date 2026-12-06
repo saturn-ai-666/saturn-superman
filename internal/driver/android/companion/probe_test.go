@@ -26,13 +26,13 @@ func probeOut(sections map[string]string) string {
 // What an Android 10 emulator showed while `uiautomator events` ran:
 // Superman's service enabled, and nothing bound.
 var probeUIAutomation = map[string]string{
-	"setting": "app.pinky.companion/.SupermanAccessibilityService\n",
+	"setting": "app.superman.companion/.SupermanAccessibilityService\n",
 	"user":    "RUNNING_UNLOCKED\n",
 	"pid":     "1882\n",
 	"socket":  "0\n",
 	"a11y": `User state[attributes:{id=0, currentUser=true, touchExplorationEnabled=false, displayMagnificationEnabled=false, navBarMagnificationEnabled=false, autoclickEnabled=false, nonInteractiveUiTimeout=0, interactiveUiTimeout=0, installedServiceCount=1, Ui Automation[eventTypes=TYPES_ALL_MASK, notificationTimeout=0]
      Bound services:{}
-     Enabled services:{{app.pinky.companion/app.pinky.companion.SupermanAccessibilityService}}
+     Enabled services:{{app.superman.companion/app.superman.companion.SupermanAccessibilityService}}
      Binding services:{}]
 `,
 	"log":   "I/SupermanServer: socket closed\n",
@@ -73,7 +73,7 @@ func TestProbe(t *testing.T) {
 			name: "bound next to ui automation", app: Release,
 			sections: with(probeUIAutomation, map[string]string{"a11y": `User state[attributes:{id=0, installedServiceCount=2, Ui Automation[eventTypes=TYPES_ALL_MASK, notificationTimeout=0]
      Bound services:{Service[label=Other, feedbackType[FEEDBACK_SPOKEN], capabilities=1], Service[label=Superman Companion, feedbackType[FEEDBACK_GENERIC], capabilities=1, eventTypes=TYPES_ALL_MASK, notificationTimeout=0]}
-     Enabled services:{{com.example.other/com.example.other.Svc}{app.pinky.companion/app.pinky.companion.SupermanAccessibilityService}}
+     Enabled services:{{com.example.other/com.example.other.Svc}{app.superman.companion/app.superman.companion.SupermanAccessibilityService}}
      Binding services:{}]
 `, "socket": "1\n"}),
 			facts: []string{"Android has bound it", "its socket is listening"},
@@ -84,7 +84,7 @@ func TestProbe(t *testing.T) {
 			name: "bound, renamed", app: Release,
 			sections: with(probeUIAutomation, map[string]string{"a11y": `User state[attributes:{id=0, installedServiceCount=2, Ui Automation[eventTypes=TYPES_ALL_MASK, notificationTimeout=0]
      Bound services:{Service[label=Superman (dev), feedbackType[FEEDBACK_GENERIC]], Service[label=Superman, feedbackType[FEEDBACK_GENERIC], capabilities=1, eventTypes=TYPES_ALL_MASK, notificationTimeout=0]}
-     Enabled services:{{app.pinky.companion/app.pinky.companion.SupermanAccessibilityService}}
+     Enabled services:{{app.superman.companion/app.superman.companion.SupermanAccessibilityService}}
      Binding services:{}]
 `, "socket": "1\n"}),
 			facts: []string{"Android has bound it", "its socket is listening"},
@@ -93,7 +93,7 @@ func TestProbe(t *testing.T) {
 			name: "renamed development build bound, release not", app: Release,
 			sections: with(probeUIAutomation, map[string]string{"a11y": `User state[attributes:{id=0, installedServiceCount=1}
      Bound services:{Service[label=Superman (dev), feedbackType[FEEDBACK_GENERIC]]}
-     Enabled services:{{app.pinky.companion/app.pinky.companion.SupermanAccessibilityService}}
+     Enabled services:{{app.superman.companion/app.superman.companion.SupermanAccessibilityService}}
      Binding services:{}]
 `}),
 			facts: []string{"Android lists it as enabled but has not bound it"},
@@ -105,13 +105,13 @@ func TestProbe(t *testing.T) {
 			name: "crashed", app: Release,
 			sections: with(probeUIAutomation, map[string]string{"a11y": `User state[attributes:{id=0, installedServiceCount=2}
      Bound services:{Service[label=Superman Companion (dev), feedbackType[FEEDBACK_GENERIC]]}
-     Enabled services:{{app.pinky.companion.dev/app.pinky.companion.SupermanAccessibilityService}{app.pinky.companion/app.pinky.companion.SupermanAccessibilityService}}
+     Enabled services:{{app.superman.companion.dev/app.superman.companion.SupermanAccessibilityService}{app.superman.companion/app.superman.companion.SupermanAccessibilityService}}
      Binding services:{}
-     Crashed services:{{app.pinky.companion/.SupermanAccessibilityService}}]
-`, "pid": "", "crash": `1794287340.123  1882  1882 E AndroidRuntime: Process: app.pinky.companion, PID: 1882
+     Crashed services:{{app.superman.companion/.SupermanAccessibilityService}}]
+`, "pid": "", "crash": `1794287340.123  1882  1882 E AndroidRuntime: Process: app.superman.companion, PID: 1882
 1794287340.123  1882  1882 E AndroidRuntime: java.lang.IllegalStateException: boom
 --
-1794200000.000  1700  1700 E AndroidRuntime: Process: app.pinky.companion, PID: 1700
+1794200000.000  1700  1700 E AndroidRuntime: Process: app.superman.companion, PID: 1700
 1794200000.000  1700  1700 E AndroidRuntime: java.lang.OutOfMemoryError: old
 `}),
 			facts: []string{"Android lists it as enabled but has not bound it", "Android lists it as crashed",
@@ -121,12 +121,12 @@ func TestProbe(t *testing.T) {
 		{
 			name: "binding, not unlocked", app: Dev,
 			sections: with(probeUIAutomation, map[string]string{
-				"setting": "app.pinky.companion.dev/app.pinky.companion.SupermanAccessibilityService\n",
+				"setting": "app.superman.companion.dev/app.superman.companion.SupermanAccessibilityService\n",
 				"user":    "RUNNING_LOCKED\n",
 				"a11y": `User state[attributes:{id=0, installedServiceCount=0}
      Bound services:{}
-     Enabled services:{{app.pinky.companion.dev/app.pinky.companion.SupermanAccessibilityService}}
-     Binding services:{{app.pinky.companion.dev/app.pinky.companion.SupermanAccessibilityService}}]
+     Enabled services:{{app.superman.companion.dev/app.superman.companion.SupermanAccessibilityService}}
+     Binding services:{{app.superman.companion.dev/app.superman.companion.SupermanAccessibilityService}}]
 `}),
 			reason: driver.CompanionStartNotUnlocked,
 			facts:  []string{"Android is still binding it", "the phone was not unlocked since it started"},
@@ -136,7 +136,7 @@ func TestProbe(t *testing.T) {
 			// `uiautomator events` ran: unlocking comes first.
 			name: "not unlocked, ui automation", app: Release,
 			sections: with(probeUIAutomation, map[string]string{"user": "RUNNING_LOCKED\n", "pid": "", "log": "", "a11y": `     Bound services:{}
-     Enabled services:{{app.pinky.companion/app.pinky.companion.SupermanAccessibilityService}}
+     Enabled services:{{app.superman.companion/app.superman.companion.SupermanAccessibilityService}}
      Binding services:{}
      Crashed services:{}
 Ui Automation[eventTypes=TYPES_ALL_MASK, notificationTimeout=0]
@@ -167,27 +167,27 @@ Ui Automation[eventTypes=TYPES_ALL_MASK, notificationTimeout=0]
 				"log":    "--------- beginning of main\n",
 				"a11y": `User state[attributes:{id=0, installedServiceCount=1}
      Bound services:{}
-     Enabled services:{{app.pinky.companion/app.pinky.companion.SupermanAccessibilityService}}
-     Binding services:{{app.pinky.companion/app.pinky.companion.SupermanAccessibilityService}}]
+     Enabled services:{{app.superman.companion/app.superman.companion.SupermanAccessibilityService}}
+     Binding services:{{app.superman.companion/app.superman.companion.SupermanAccessibilityService}}]
 `,
 				"crash":   "--------- beginning of crash\n",
 				"package": "stopped=true\nnotLaunched=true\n",
-				"record": `  * ServiceRecord{5d1c2e0 u0 app.pinky.companion/.SupermanAccessibilityService}
+				"record": `  * ServiceRecord{5d1c2e0 u0 app.superman.companion/.SupermanAccessibilityService}
     app=null
     restartDepth=0 restartCount=3 restartDelay=+40s0ms restartTime=-2s crashCount=2
 `,
 				"bad": "",
 				"system": `--------- beginning of events
-1794287200.000  1000  1100 I am_proc_start: [0,9000,10200,app.pinky.companion,service,{app.pinky.companion/app.pinky.companion.SupermanAccessibilityService}]
-1794287338.100  1000  1100 I am_proc_start: [0,9100,10200,app.pinky.companion,service,{app.pinky.companion/app.pinky.companion.SupermanAccessibilityService}]
-1794287338.200  1000  1100 I am_kill : [0,9100,app.pinky.companion,900,startup forbidden]
-1794287338.300  1000  1100 I am_kill : [0,9100,app.pinky.companion,900,startup forbidden]
+1794287200.000  1000  1100 I am_proc_start: [0,9000,10200,app.superman.companion,service,{app.superman.companion/app.superman.companion.SupermanAccessibilityService}]
+1794287338.100  1000  1100 I am_proc_start: [0,9100,10200,app.superman.companion,service,{app.superman.companion/app.superman.companion.SupermanAccessibilityService}]
+1794287338.200  1000  1100 I am_kill : [0,9100,app.superman.companion,900,startup forbidden]
+1794287338.300  1000  1100 I am_kill : [0,9100,app.superman.companion,900,startup forbidden]
 `,
 			}),
 			facts: []string{"Android is still binding it", "its app is not running", "its package is stopped",
 				"its app was never opened", "Android's record of the service has no process",
 				"Android restarted it 3 times", "it crashed 2 times",
-				`the system said: "I/am_proc_start: [0,9100,10200,app.pinky.companion,service,{app.pinky.companion/app.pinky.companion.SupermanAccessibilityService}]", "I/am_kill : [0,9100,app.pinky.companion,900,startup forbidden]"`},
+				`the system said: "I/am_proc_start: [0,9100,10200,app.superman.companion,service,{app.superman.companion/app.superman.companion.SupermanAccessibilityService}]", "I/am_kill : [0,9100,app.superman.companion,900,startup forbidden]"`},
 			not: []string{"last log line", "beginning of", "[0,9000,", "bad process", "it crashed: ", "UI automation"},
 		},
 		{
@@ -196,11 +196,11 @@ Ui Automation[eventTypes=TYPES_ALL_MASK, notificationTimeout=0]
 			name: "crashed on an earlier try", app: Release,
 			sections: with(probeUIAutomation, map[string]string{
 				"pid":  "",
-				"a11y": "     Bound services:{}\n     Enabled services:{{app.pinky.companion/.SupermanAccessibilityService}}\n",
-				"crash": `1794287045.000  1882  1882 E AndroidRuntime: Process: app.pinky.companion, PID: 1882
+				"a11y": "     Bound services:{}\n     Enabled services:{{app.superman.companion/.SupermanAccessibilityService}}\n",
+				"crash": `1794287045.000  1882  1882 E AndroidRuntime: Process: app.superman.companion, PID: 1882
 1794287045.000  1882  1882 E AndroidRuntime: java.lang.NoSuchMethodError: no method
 `,
-				"bad": "    Bad process app.pinky.companion uid 10200: crashed at time 1794287045000\n",
+				"bad": "    Bad process app.superman.companion uid 10200: crashed at time 1794287045000\n",
 			}),
 			facts: []string{"it crashed 300s ago: java.lang.NoSuchMethodError: no method", "Android counts its app as a bad process"},
 		},
@@ -279,7 +279,7 @@ func TestEnableSaysWhyServiceDidNotStart(t *testing.T) {
 // accessibility services (Huawei's SPMN logs the whole setting, GitHub
 // issue #56) and traffic counters.
 func TestProbeCmdLeavesOutOtherServices(t *testing.T) {
-	cmd := probeCmd(App{Package: "app.pinky.companion", Socket: "pinky_companion"})
+	cmd := probeCmd(App{Package: "app.superman.companion", Socket: "pinky_companion"})
 	for _, want := range []string{"-e " + settingKey, "-e HwUidTcpMonitor", "-e SettingsShellCmd"} {
 		if !strings.Contains(cmd, want) {
 			t.Errorf("probeCmd lacks %q", want)

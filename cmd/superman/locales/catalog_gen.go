@@ -5641,13 +5641,13 @@ func (msgs Messages) TrafficTitle() string {
 	return Catalog.Format(msgs.locale, "trafficTitle", nil)
 }
 
-// TrafficDesc says "Agents may see the web requests this phone makes during their tasks, once its proxy is set to Superman. Superman asks…"
+// TrafficDesc says "Once this phone's proxy is set to Superman, agents may see its web requests during tasks and the live interface panel…"
 // in the language the app shows.
 //
 // Settings › Phones: the line under Read network traffic.
 func TrafficDesc() string { return In(i18n.Locale()).TrafficDesc() }
 
-// TrafficDesc says "Agents may see the web requests this phone makes during their tasks, once its proxy is set to Superman. Superman asks…"
+// TrafficDesc says "Once this phone's proxy is set to Superman, agents may see its web requests during tasks and the live interface panel…"
 // in the language of msgs.
 //
 // Settings › Phones: the line under Read network traffic.
@@ -6089,7 +6089,7 @@ func (msgs Messages) TrafficAndroidAppsWarning() string {
 	return Catalog.Format(msgs.locale, "trafficAndroidAppsWarning", nil)
 }
 
-// TrafficOutsideTasks says "Superman's proxy runs only during this phone's tasks. At other times, and while Superman isn't running, the phone con…"
+// TrafficOutsideTasks says "When Read network traffic is on, Superman keeps listening to this phone so manual actions and agent tasks appear in t…"
 // in the language the app shows.
 //
 // A note under the steps: the proxy listens only during tasks; otherwise
@@ -6097,7 +6097,7 @@ func (msgs Messages) TrafficAndroidAppsWarning() string {
 // link may stop connecting.
 func TrafficOutsideTasks() string { return In(i18n.Locale()).TrafficOutsideTasks() }
 
-// TrafficOutsideTasks says "Superman's proxy runs only during this phone's tasks. At other times, and while Superman isn't running, the phone con…"
+// TrafficOutsideTasks says "When Read network traffic is on, Superman keeps listening to this phone so manual actions and agent tasks appear in t…"
 // in the language of msgs.
 //
 // A note under the steps: the proxy listens only during tasks; otherwise
@@ -36311,4 +36311,66 @@ func TestStudioFailed(error string) string { return In(i18n.Locale()).TestStudio
 // Error shown in the mobile test studio.
 func (msgs Messages) TestStudioFailed(error string) string {
 	return Catalog.Format(msgs.locale, "testStudioFailed", map[string]any{"error": error})
+}
+
+// TestStudioExportHTML says "Export HTML report"
+// in the language the app shows.
+//
+// Button that exports a self-contained HTML report with embedded test
+// evidence images.
+func TestStudioExportHTML() string { return In(i18n.Locale()).TestStudioExportHTML() }
+
+// TestStudioExportHTML says "Export HTML report"
+// in the language of msgs.
+//
+// Button that exports a self-contained HTML report with embedded test
+// evidence images.
+func (msgs Messages) TestStudioExportHTML() string {
+	return Catalog.Format(msgs.locale, "testStudioExportHTML", nil)
+}
+
+// TestStudioExportExcel says "Export Excel report"
+// in the language the app shows.
+//
+// Button that exports the test cases and execution evidence summary as an
+// XLSX workbook.
+func TestStudioExportExcel() string { return In(i18n.Locale()).TestStudioExportExcel() }
+
+// TestStudioExportExcel says "Export Excel report"
+// in the language of msgs.
+//
+// Button that exports the test cases and execution evidence summary as an
+// XLSX workbook.
+func (msgs Messages) TestStudioExportExcel() string {
+	return Catalog.Format(msgs.locale, "testStudioExportExcel", nil)
+}
+
+// TestStudioExported says "Exported test report: {path}"
+// in the language the app shows.
+//
+// Status shown after a test-studio report was written.
+func TestStudioExported(path string) string { return In(i18n.Locale()).TestStudioExported(path) }
+
+// TestStudioExported says "Exported test report: {path}"
+// in the language of msgs.
+//
+// Status shown after a test-studio report was written.
+func (msgs Messages) TestStudioExported(path string) string {
+	return Catalog.Format(msgs.locale, "testStudioExported", map[string]any{"path": path})
+}
+
+// TestStudioNoRun says "No test batch has started yet. The report will mark cases as not run."
+// in the language the app shows.
+//
+// Status shown when exporting a test-studio project before a run has
+// started.
+func TestStudioNoRun() string { return In(i18n.Locale()).TestStudioNoRun() }
+
+// TestStudioNoRun says "No test batch has started yet. The report will mark cases as not run."
+// in the language of msgs.
+//
+// Status shown when exporting a test-studio project before a run has
+// started.
+func (msgs Messages) TestStudioNoRun() string {
+	return Catalog.Format(msgs.locale, "testStudioNoRun", nil)
 }

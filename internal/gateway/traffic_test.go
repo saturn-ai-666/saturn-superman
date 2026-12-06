@@ -802,6 +802,37 @@ func TestTrafficProxyOnlyDuringTheTask(t *testing.T) {
 	waitUntil(t, "the proxy to stop taking it", func() bool { _, ok := g.trafficClient(loopback, false); return !ok })
 }
 
+// The desktop's local monitor can keep the proxy open without an agent task,
+// so manual phone actions are visible in the live interface panel.
+func TestTrafficLocalMonitorOutsideTask(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"manual":true}`)
+	}))
+	defer upstream.Close()
+	g, np := newTrafficGateway(t)
+	np.setAddrs(loopback)
+	if err := g.SetTraffic("pixel", true); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the setup listener", func() bool { st, _ := g.TrafficSetup("pixel"); return st.PACURL != "" })
+	if err := g.SetTrafficMonitor("pixel", true); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the monitored proxy", func() bool { _, ok := g.trafficClient(loopback, false); return ok })
+	client := phoneClient("127.0.0.1:" + strconv.Itoa(g.trafficPort()))
+	resp, err := client.Get(upstream.URL + "/manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	waitUntil(t, "the manually captured request", func() bool { n, _ := g.cap.store.Len(); return n == 1 })
+	if err := g.SetTrafficMonitor("pixel", false); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the monitored proxy to stop", func() bool { _, ok := g.trafficClient(loopback, false); return !ok })
+}
+
 // The path filter matches what the agent sees: redacted values cannot be
 // guessed a letter at a time.
 func TestTrafficPathFilterIsRedacted(t *testing.T) {
@@ -911,5 +942,27 @@ func TestTrafficListenFailedNamesThePort(t *testing.T) {
 	waitUntil(t, "the setup listener", func() bool { st, _ = g.TrafficSetup("pixel"); return st.PACURL != "" })
 	if st.Problem != "" || st.ProblemAddr != "" {
 		t.Fatalf("setup after %+v", st)
+	}
+}
+
+func TestStudioExportStreams(t *testing.T) {
+	store := traffic.NewStreamStore(10, 1<<20)
+	id := store.Add(traffic.StreamFlow{Device: "pixel", Network: "tcp", Destination: "203.0.113.10:443", Chunks: []traffic.StreamChunk{{FromClient: true, Payload: []byte("hello")}}})
+	if id == "" {
+		t.Fatal("stream was not stored")
+	}
+	g := &Gateway{}
+	g.cap.streams = store
+	rows := g.TestStudioTrafficStreamsSnapshot("pixel")
+	if len(rows) != 1 || len(rows[0].Chunks) != 1 || rows[0].Chunks[0].Payload != "hello" {
+		t.Fatalf("snapshot %+v", rows)
+	}
+	data, err := g.TestStudioExportStreams("pixel", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := traffic.DecodeStreamBundle(strings.NewReader(string(data)))
+	if err != nil || bundle.Schema != "superman.stream.v1" || len(bundle.Flows) != 1 {
+		t.Fatalf("bundle schema=%q flows=%d err=%v", bundle.Schema, len(bundle.Flows), err)
 	}
 }

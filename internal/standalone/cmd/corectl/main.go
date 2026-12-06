@@ -5,7 +5,7 @@
 //
 //	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o corectl ./internal/standalone/cmd/corectl
 //	adb push corectl /data/local/tmp/
-//	adb shell run-as app.pinky.companion.dev sh -c 'cp /data/local/tmp/corectl . && ./corectl state'
+//	adb shell run-as app.superman.companion.dev sh -c 'cp /data/local/tmp/corectl . && ./corectl state'
 //
 // Commands:
 //

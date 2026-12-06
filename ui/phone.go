@@ -277,7 +277,7 @@ func (a *app) phoneCenter(c *mg.Context, d gateway.DeviceView) {
 	// Size the phone to the room the window gives it.
 	w, h := c.Size()
 	availH := h - headerHeight - 2*stagePad - stageGap - dockHeight
-	availW := w - sidebarWidth - rightPanelWidth - 2*stagePad
+	availW := w - float32(a.contentSidebarWidth()) - float32(a.contentRightPanelWidth()) - 2*stagePad
 	if banner != (controlText{}) {
 		availH -= a.controlBanner(c, d.Info.ID, banner, min(460, availW)) + stageGap
 	} else if rh := a.helperReminder(c, d, min(reminderWidth, availW), availH-phoneFloor-stageGap); rh > 0 {
@@ -610,7 +610,7 @@ func (a *app) allPhonesGrid(c *mg.Context) {
 	// The room is known from the window, as for the phone's mirror: the
 	// sidebar and the right panel have fixed widths.
 	w, _ := c.Size()
-	cols, width := tileColumns(w-sidebarWidth-rightPanelWidth-2*gridPad, len(a.devices))
+	cols, width := tileColumns(w-float32(a.contentSidebarWidth())-float32(a.contentRightPanelWidth())-2*gridPad, len(a.devices))
 	tracks := make([]mg.Track, cols)
 	for i := range tracks {
 		tracks[i] = mg.Fixed(width)

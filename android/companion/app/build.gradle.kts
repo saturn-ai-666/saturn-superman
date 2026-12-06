@@ -75,7 +75,7 @@ val releaseKeystorePassword: Provider<String> = providers.environmentVariable("S
 val releaseKeyAlias: Provider<String> = providers.environmentVariable("SUPERMAN_COMPANION_KEY_ALIAS").orElse("superman-companion")
 
 android {
-    namespace = "app.pinky.companion"
+    namespace = "app.superman.companion"
     compileSdk {
         version = release(36) {
             minorApiLevel = 1
@@ -83,7 +83,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "app.pinky.companion"
+        applicationId = "app.superman.companion"
         minSdk = 29
         targetSdk = 36
         versionCode = companionVersionCode
@@ -203,7 +203,7 @@ abstract class CompanionVersionAsset : DefaultTask() {
     }
 }
 
-// One per variant: the debug build's package is app.pinky.companion.dev.
+// One per variant: the debug build's package is app.superman.companion.dev.
 androidComponents {
     onVariants { variant ->
         val asset = tasks.register<CompanionVersionAsset>("${variant.name}CompanionVersionAsset") {

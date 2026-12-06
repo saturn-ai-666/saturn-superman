@@ -31,7 +31,11 @@ func (a *app) view(c *mg.Context) {
 		c.Root().Background(mg.Transparent)
 	}
 	mg.Row(c).Fill().AlignItems(mg.Stretch).Children(func() {
-		a.sidebar(c)
+		if a.trafficFocus {
+			a.collapsedSidebar(c)
+		} else {
+			a.sidebar(c)
+		}
 		mg.Column(c).Grow(1).MinWidth(0).Background(p.bg).Children(func() {
 			// A page fades in where the last one was.
 			mg.Column(c.Key(a.page)).Grow(1).MinHeight(0).Transition(swapIn()).Children(func() {
@@ -80,16 +84,55 @@ func (a *app) view(c *mg.Context) {
 // the Needs you and Tasks panel on the right of the Phone screen: the
 // room between them is the phone's, or All phones'.
 const (
-	sidebarWidth    = 220
-	rightPanelWidth = 320
+	sidebarWidth          = 220
+	collapsedSidebarWidth = 58
+	rightPanelWidth       = 320
+	trafficPanelWidth     = 560
 )
+
+func (a *app) contentSidebarWidth() int {
+	if a.trafficFocus {
+		return collapsedSidebarWidth
+	}
+	return sidebarWidth
+}
+
+func (a *app) contentRightPanelWidth() int {
+	if a.trafficPanelOpen != nil && a.trafficPanelOpen[a.sel] && a.page == pagePhones && a.sel != allPhones {
+		return trafficPanelWidth
+	}
+	return rightPanelWidth
+}
+
+// collapsedSidebar keeps a small escape hatch visible while the HTTP panel
+// uses the extra horizontal room. Closing the panel restores the full nav.
+func (a *app) collapsedSidebar(c *mg.Context) {
+	p := pal(c)
+	mg.Column(c).Width(collapsedSidebarWidth).Shrink(0).BorderWidth(0, 1, 0, 0).BorderColor(p.line).
+		Padding(0, 8, sp3, 8).Gap(8).Children(func() {
+		mg.Row(c).Height(headerHeight).Shrink(0).AlignItems(mg.Center).Justify(mg.Center).DragWindow().Children(func() {
+			mg.Image(c, logo).Size(24, 24).Label("Superman")
+		})
+		b := mg.ButtonBase(c.Key("expand-sidebar")).Height(34).Padding(0, 8).Radius(rControl).AlignItems(mg.Center).Justify(mg.Center).
+			Label("展开设备列表和设置")
+		if b.Hovered() || b.Pressed() {
+			b.Background(p.bg3)
+		}
+		if b.Clicked() {
+			a.trafficFocus = false
+		}
+		b.TextColor(p.ink2).Children(func() {
+			mg.Icon(c, icGrid).FontSize(iconBody)
+		})
+	})
+}
 
 // sidebar is the prototype's nav: the logo, the phones, Add phone, and
 // Activity, Settings and Stop all at the bottom.
 func (a *app) sidebar(c *mg.Context) {
 	p := pal(c)
 	bar := c.TitleBar()
-	side := mg.Column(c).Width(sidebarWidth).Shrink(0).BorderWidth(0, 1, 0, 0).BorderColor(p.line).
+	side := mg.Column(c).Width(float32(a.contentSidebarWidth())).Shrink(0).BorderWidth(0, 1, 0, 0).BorderColor(p.line).
 		Padding(0, sp2, sp3, sp2).Gap(2)
 	if !c.Vibrancy() {
 		side.Background(p.wing)

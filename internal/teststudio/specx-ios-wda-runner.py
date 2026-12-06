@@ -134,16 +134,43 @@ def mobile_swipe(base: str, sid: str, action: dict, timeout: float):
     raise WDAError("WDA mobile: swipe failed")
 
 
-def execute_action(base: str, sid: str, action: dict, index: int, evidence: Path, timeout: float):
+def pointer_swipe(base: str, sid: str, start_x: int, start_y: int, end_x: int, end_y: int, timeout: float):
+    actions = {
+        "actions": [{
+            "type": "pointer",
+            "id": "superman-finger",
+            "parameters": {"pointerType": "touch"},
+            "actions": [
+                {"type": "pointerMove", "duration": 0, "x": start_x, "y": start_y},
+                {"type": "pointerDown", "button": 0},
+                {"type": "pointerMove", "duration": 300, "x": end_x, "y": end_y},
+                {"type": "pointerUp", "button": 0},
+            ],
+        }]
+    }
+    request(base, "POST", f"/session/{sid}/actions", actions, timeout)
+
+
+def ios_back(base: str, sid: str, timeout: float):
+    size = value_of(request(base, "GET", f"/session/{sid}/window/size", None, timeout))
+    width = int(size.get("width", 390)) if isinstance(size, dict) else 390
+    height = int(size.get("height", 844)) if isinstance(size, dict) else 844
+    pointer_swipe(base, sid, 5, height // 2, max(120, width // 2), height // 2, timeout)
+
+
+def execute_action(base: str, sid: str, action: dict, index: int, evidence: Path, timeout: float, save_evidence: bool):
     action_type = str(action.get("action") or action.get("type") or "").lower()
     locator = action.get("locator") or action.get("target")
     element = find_element(base, sid, locator, timeout) if isinstance(locator, dict) else None
     if action_type in {"snapshot", "observe", "source"}:
         pass
     elif action_type in {"tap", "click"}:
-        if not element:
-            raise WDAError("tap requires a locator")
-        request(base, "POST", f"/session/{sid}/element/{element}/click", {}, timeout)
+        if element:
+            request(base, "POST", f"/session/{sid}/element/{element}/click", {}, timeout)
+        elif "x" in action and "y" in action:
+            pointer_swipe(base, sid, int(action["x"]), int(action["y"]), int(action["x"]), int(action["y"]), timeout)
+        else:
+            raise WDAError("tap requires a locator or x/y")
     elif action_type in {"input", "type", "send_keys"}:
         if not element:
             raise WDAError("input requires a locator")
@@ -151,6 +178,11 @@ def execute_action(base: str, sid: str, action: dict, index: int, evidence: Path
         request(base, "POST", f"/session/{sid}/element/{element}/value", {"text": text, "value": list(text)}, timeout)
     elif action_type in {"swipe", "scroll"}:
         mobile_swipe(base, sid, action, timeout)
+    elif action_type in {"back", "navigate_back"}:
+        if element:
+            request(base, "POST", f"/session/{sid}/element/{element}/click", {}, timeout)
+        else:
+            ios_back(base, sid, timeout)
     elif action_type in {"wait", "sleep"}:
         time.sleep(float(action.get("seconds", action.get("duration", 1))))
     elif action_type in {"launch", "activate"}:
@@ -163,9 +195,10 @@ def execute_action(base: str, sid: str, action: dict, index: int, evidence: Path
         request(base, "POST", "/wda/apps/terminate", {"bundleId": bundle_id}, timeout)
     else:
         raise WDAError(f"unsupported iOS action: {action_type}")
-    evidence.mkdir(parents=True, exist_ok=True)
-    save_screenshot(base, sid, evidence / f"step-{index:03d}.png", timeout)
-    save_source(base, sid, evidence / f"step-{index:03d}.xml", timeout)
+    if save_evidence:
+        evidence.mkdir(parents=True, exist_ok=True)
+        save_screenshot(base, sid, evidence / f"step-{index:03d}.png", timeout)
+        save_source(base, sid, evidence / f"step-{index:03d}.xml", timeout)
 
 
 def main() -> int:
@@ -181,12 +214,17 @@ def main() -> int:
     actions = payload.get("actions", payload) if isinstance(payload, dict) else payload
     if not isinstance(actions, list):
         raise SystemExit("actions-file must contain an actions list")
+    args.evidence_dir.mkdir(parents=True, exist_ok=True)
     sid, base = create_session(args.wda_url, args.bundle_id, timeout)
     results = []
+    current_index = 0
     try:
         for index, action in enumerate(actions, 1):
+            current_index = index
             guard()
-            execute_action(base, sid, action, index, args.evidence_dir, timeout)
+            action_type = str(action.get("action") or action.get("type") or "").lower()
+            save_evidence = bool(action.get("evidence")) or action_type in {"snapshot", "observe", "source"} or index == len(actions)
+            execute_action(base, sid, action, index, args.evidence_dir, timeout, save_evidence)
             results.append({"index": index, "action": action.get("action") or action.get("type"), "ok": True})
         (args.evidence_dir / "actions-result.json").write_text(
             json.dumps({"session_id": sid, "actions": results}, ensure_ascii=False, indent=2) + "\n",
@@ -195,6 +233,12 @@ def main() -> int:
         print(json.dumps({"ok": True, "evidence_dir": str(args.evidence_dir), "session_id": sid}, ensure_ascii=False))
         return 0
     except Exception as error:
+        if current_index:
+            try:
+                save_screenshot(base, sid, args.evidence_dir / f"step-{current_index:03d}-failure.png", timeout)
+                save_source(base, sid, args.evidence_dir / f"step-{current_index:03d}-failure.xml", timeout)
+            except Exception:
+                pass
         (args.evidence_dir / "actions-result.json").write_text(
             json.dumps({"session_id": sid, "actions": results, "error": str(error)}, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",

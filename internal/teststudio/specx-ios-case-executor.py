@@ -66,7 +66,8 @@ WDA 地址：{args.wda_url}
 {json.dumps(case, ensure_ascii=False)}
 
 先核验当前租约和真实设备页面，再执行前置、全部步骤和全部预期。不得把 WDA 响应、动作成功或定位成功直接判为业务通过。
-每个有意义步骤必须保留真实截图和 page source，控件定位优先 accessibility id、iOS predicate、class chain，坐标只能作为已核验的最后兜底。
+控件定位优先 accessibility id、iOS predicate、class chain，坐标只能作为已核验的最后兜底；同一稳定页面上的连续动作不要重复 snapshot。
+只在动作包含 evidence=true、动作类型为 snapshot/observe/source、页面发生变化或测试失败时保存截图和 page source；最终动作必须保存最终证据。
 严禁直接修改 run-state.json、调用 complete-case、claim-next 或伪造截图/结果；队列控制器负责结算。
 
 本次动作必须通过以下动作文件和命令执行，不能使用裸 curl 代替，也不能绕过 lease guard：
@@ -74,7 +75,7 @@ WDA 地址：{args.wda_url}
 证据目录：{evidence_dir}
 命令：{json.dumps(command, ensure_ascii=False)}
 
-动作文件 JSON 形如：{{"actions":[{{"action":"snapshot"}},{{"action":"tap","locator":{{"strategy":"accessibility id","value":"按钮标识"}}}},{{"action":"input","locator":{{"strategy":"accessibility id","value":"输入框标识"}},"text":"测试值"}},{{"action":"swipe","direction":"up"}},{{"action":"wait","seconds":1}}]}}。
+动作文件 JSON 形如：{{"actions":[{{"action":"snapshot","evidence":true}},{{"action":"tap","locator":{{"strategy":"accessibility id","value":"按钮标识"}}}},{{"action":"input","locator":{{"strategy":"accessibility id","value":"输入框标识"}},"text":"测试值"}},{{"action":"swipe","direction":"up"}},{{"action":"back"}},{{"action":"wait","seconds":1}}]}}。
 命令执行后读取 actions-result.json、PNG 和 XML，并结合当前页面做断言。WDA 动作执行器会在每个动作前检查 SPECX_LEASE_ID。
 
 必须按 Skill 正式交付流程生成 evidence.json、Markdown、Excel，并调用 backfill-case-result.py 回写和回读来源表。交付失败不能伪装成业务 Bug；真实设备/WDA/定位/网络问题返回 retryable 或 failed，并写明原因。

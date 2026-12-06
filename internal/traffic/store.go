@@ -11,6 +11,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/zstd"
 )
 
 // Bounds of what a Store keeps, all phones together.
@@ -80,8 +83,16 @@ func (s *Store) Add(r Request, b Bodies) string {
 }
 
 func (s *Store) add(gen *int, r Request, b Bodies) (string, bool) {
+	if r.RequestType == "" {
+		r.RequestType = b.RequestType
+	}
+	if r.ResponseType == "" {
+		r.ResponseType = b.ResponseType
+	}
 	b.Request, b.RequestCut = cutBody(b.Request, b.RequestCut)
 	b.Response, b.ResponseCut = cutBody(b.Response, b.ResponseCut)
+	r.filterRequestBody = append([]byte(nil), b.Request...)
+	r.filterResponseBody = append([]byte(nil), b.Response...)
 	size := len(b.Request) + len(b.Response) + len(r.URL) + 256
 	for _, h := range r.Headers {
 		size += len(h.Name) + len(h.Value) + 4
@@ -89,6 +100,14 @@ func (s *Store) add(gen *int, r Request, b Bodies) (string, bool) {
 	for _, h := range r.ResponseHeaders {
 		size += len(h.Name) + len(h.Value) + 4
 	}
+	for _, f := range r.Frames {
+		size += len(f.Payload) + 64
+	}
+	for _, m := range r.Messages {
+		size += len(m.Payload) + 64
+	}
+	r.Frames = cloneWebSocketFrames(r.Frames)
+	r.Messages = cloneWebSocketMessages(r.Messages)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if gen != nil && *gen != s.gens[r.Device] {
@@ -130,6 +149,98 @@ func (s *Store) add(gen *int, r Request, b Bodies) (string, bool) {
 	return r.ID, true
 }
 
+// AppendWebSocketFrame appends a bounded frame to a retained WebSocket
+// connection. It is deliberately separate from Add so the live panel can
+// display frames before the socket closes.
+func (s *Store) AppendWebSocketFrame(device, id string, f WebSocketFrame) bool {
+	f.Payload = append([]byte(nil), f.Payload...)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range s.list {
+		if e.r.Device != device || e.r.ID != id || !e.r.WebSocket {
+			continue
+		}
+		if len(e.r.Frames) >= WebSocketFramesMax {
+			return true
+		}
+		e.r.Frames = append(e.r.Frames, f)
+		e.size += len(f.Payload) + 64
+		s.bytes += len(f.Payload) + 64
+		for len(s.list) > 1 && s.bytes > s.maxBytes {
+			old := s.list[0]
+			s.bytes -= old.size
+			s.dropped[old.r.Device]++
+			s.list = slices.Delete(s.list, 0, 1)
+		}
+		return true
+	}
+	return false
+}
+
+// AppendWebSocketMessage appends a semantic text/binary message to a retained
+// WebSocket connection after its continuation frames have been assembled.
+func (s *Store) AppendWebSocketMessage(device, id string, m WebSocketMessage) bool {
+	m.Payload = append([]byte(nil), m.Payload...)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range s.list {
+		if e.r.Device != device || e.r.ID != id || !e.r.WebSocket {
+			continue
+		}
+		e.r.Messages = append(e.r.Messages, m)
+		e.size += len(m.Payload) + 64
+		s.bytes += len(m.Payload) + 64
+		for len(s.list) > 1 && s.bytes > s.maxBytes {
+			old := s.list[0]
+			s.bytes -= old.size
+			s.dropped[old.r.Device]++
+			s.list = slices.Delete(s.list, 0, 1)
+		}
+		return true
+	}
+	return false
+}
+
+// FinishWebSocket updates the handshake row when the bidirectional relay
+// ends.
+func (s *Store) FinishWebSocket(device, id string, status int, headers []Header, end time.Time, failed bool, note string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range s.list {
+		if e.r.Device != device || e.r.ID != id || !e.r.WebSocket {
+			continue
+		}
+		e.r.Status, e.r.ResponseHeaders = status, append([]Header(nil), headers...)
+		e.r.End, e.r.Failed, e.r.Note = end, failed, note
+		return true
+	}
+	return false
+}
+
+func cloneWebSocketFrames(frames []WebSocketFrame) []WebSocketFrame {
+	if len(frames) == 0 {
+		return nil
+	}
+	out := make([]WebSocketFrame, len(frames))
+	for i, f := range frames {
+		out[i] = f
+		out[i].Payload = append([]byte(nil), f.Payload...)
+	}
+	return out
+}
+
+func cloneWebSocketMessages(messages []WebSocketMessage) []WebSocketMessage {
+	if len(messages) == 0 {
+		return nil
+	}
+	out := make([]WebSocketMessage, len(messages))
+	for i, m := range messages {
+		out[i] = m
+		out[i].Payload = append([]byte(nil), m.Payload...)
+	}
+	return out
+}
+
 // repeatLocked returns the phone's blocked row that a blocked connection
 // r repeats: the newest one to the same URL whose span reaches within
 // BlockedGap of r's start. The caller holds s.mu.
@@ -160,7 +271,10 @@ func (s *Store) Requests(q Query) []Request {
 	var out []Request
 	for _, e := range s.list {
 		if q.Wanted(e.r) {
-			out = append(out, e.r)
+			r := e.r
+			r.Frames = cloneWebSocketFrames(r.Frames)
+			r.Messages = cloneWebSocketMessages(r.Messages)
+			out = append(out, r)
 		}
 	}
 	s.mu.Unlock()
@@ -214,6 +328,16 @@ func decoded(body []byte, enc string, cut bool, max int) ([]byte, bool, string) 
 		} else {
 			r = flate.NewReader(bytes.NewReader(body))
 		}
+	case "br":
+		r = brotli.NewReader(bytes.NewReader(body))
+	case "zstd":
+		zr, err := zstd.NewReader(bytes.NewReader(body))
+		if err != nil {
+			b, c := clip(body, cut, max)
+			return b, c, enc
+		}
+		defer zr.Close()
+		r = zr
 	default:
 		b, c := clip(body, cut, max)
 		return b, c, enc

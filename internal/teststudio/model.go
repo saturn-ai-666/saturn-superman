@@ -20,8 +20,12 @@ type Project struct {
 	SourcePaths []SourcePath `json:"source_paths,omitempty"`
 	CaseSources []CaseSource `json:"case_sources,omitempty"`
 	Cases       []Case       `json:"cases,omitempty"`
-	CreatedAt   time.Time    `json:"created_at"`
-	UpdatedAt   time.Time    `json:"updated_at"`
+	// Mappings are reusable interface-to-screen bindings. They describe the
+	// relationship, not a fixed runtime value; every regression run reads the
+	// current response and the current screen before evaluating the rule.
+	Mappings  []FieldMapping `json:"field_mappings,omitempty"`
+	CreatedAt time.Time      `json:"created_at"`
+	UpdatedAt time.Time      `json:"updated_at"`
 }
 
 // SourcePath describes an application source directory or source archive.
@@ -181,6 +185,7 @@ type ControllerInput struct {
 }
 
 type NetworkAssertion struct {
+	Name      string               `json:"name,omitempty"`
 	AfterStep int                  `json:"after_step"`
 	Request   NetworkRequestMatch  `json:"request"`
 	Response  NetworkResponseMatch `json:"response"`
@@ -204,6 +209,22 @@ type NetworkResponseMatch struct {
 type ScreenValueMatch struct {
 	Locator string `json:"locator"`
 	Extract string `json:"extract"`
+}
+
+// FieldMapping is the durable, reusable form of an interface/UI binding.
+// AI may suggest one, but a person can create and maintain it without any
+// model connection. Values are deliberately absent: they are captured during
+// each run and then asserted against one another.
+type FieldMapping struct {
+	ID        string               `json:"id"`
+	Name      string               `json:"name"`
+	Request   NetworkRequestMatch  `json:"request"`
+	Response  NetworkResponseMatch `json:"response"`
+	Screen    ScreenValueMatch     `json:"screen"`
+	Transform map[string]string    `json:"transform,omitempty"`
+	Rule      string               `json:"rule"`
+	CreatedAt time.Time            `json:"created_at"`
+	UpdatedAt time.Time            `json:"updated_at"`
 }
 
 type VisualAssertion struct {

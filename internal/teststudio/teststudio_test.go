@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"encoding/xml"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -107,6 +108,32 @@ func TestPrepareBackfillConfig(t *testing.T) {
 	}
 }
 
+func TestWriteBlackBoxPlatformScope(t *testing.T) {
+	dir := t.TempDir()
+	project := Project{Cases: []Case{
+		{CaseID: "A", Platforms: []Platform{Android}, CaseName: "Android case"},
+		{CaseID: "B", Platforms: []Platform{IOS}, CaseName: "iOS case"},
+		{CaseID: "C", CaseName: "platform-neutral case"},
+	}}
+	if err := writeBlackBoxPlatformScope(dir, project, "cases.xlsx", []Platform{Android, IOS}); err != nil {
+		t.Fatal(err)
+	}
+	android, err := os.ReadFile(filepath.Join(dir, "android-cases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(string(android), `"case_id": "A"`) || !contains(string(android), `"case_id": "C"`) || contains(string(android), `"case_id": "B"`) {
+		t.Fatalf("android black-box scope = %s", android)
+	}
+	ios, err := os.ReadFile(filepath.Join(dir, "ios-cases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(string(ios), `"case_id": "B"`) || !contains(string(ios), `"case_id": "C"`) || contains(string(ios), `"case_id": "A"`) {
+		t.Fatalf("ios black-box scope = %s", ios)
+	}
+}
+
 func TestWindowsFcntlShimFile(t *testing.T) {
 	dir := t.TempDir()
 	if err := writeWindowsFcntlShim(dir); err != nil {
@@ -115,6 +142,15 @@ func TestWindowsFcntlShimFile(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		if _, err := os.Stat(filepath.Join(dir, "fcntl.py")); err != nil {
 			t.Fatal(err)
+		}
+		python, err := exec.LookPath("python")
+		if err != nil {
+			t.Skip("python not installed")
+		}
+		cmd := exec.Command(python, "-c", "import fcntl; assert fcntl.LOCK_EX == 2")
+		cmd.Env = append(os.Environ(), "PYTHONPATH="+dir)
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("fcntl shim import: %v\n%s", err, output)
 		}
 	}
 }

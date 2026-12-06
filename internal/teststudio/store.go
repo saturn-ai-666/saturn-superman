@@ -102,6 +102,38 @@ func Save(path string, p Project) error {
 	return os.Rename(tmpPath, path)
 }
 
+// LoadLatestRun restores the most recently created test-studio run manifest,
+// allowing reports to be exported after Superman has been restarted.
+func LoadLatestRun(projectPath string) (RunManifest, error) {
+	dir := filepath.Join(filepath.Dir(projectPath), "runs")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return RunManifest{}, err
+	}
+	var latest RunManifest
+	found := false
+	for _, entry := range entries {
+		if entry.IsDir() || strings.ToLower(filepath.Ext(entry.Name())) != ".json" {
+			continue
+		}
+		data, readErr := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if readErr != nil {
+			continue
+		}
+		var candidate RunManifest
+		if json.Unmarshal(data, &candidate) != nil || candidate.RunID == "" {
+			continue
+		}
+		if !found || candidate.CreatedAt.After(latest.CreatedAt) {
+			latest, found = candidate, true
+		}
+	}
+	if !found {
+		return RunManifest{}, os.ErrNotExist
+	}
+	return latest, nil
+}
+
 // ValidateCase checks the parts of the SpecX contract that are needed before
 // a case can enter the execution queue.
 func ValidateCase(c Case) error {

@@ -31,6 +31,15 @@ type trafficSetter interface {
 	Traffic(deviceID string) bool
 }
 
+type trafficMonitorSetter interface {
+	SetTrafficMonitor(deviceID string, on bool) error
+}
+
+type trafficTLSSetter interface {
+	SetTrafficAllowInvalidTLS(deviceID string, on bool) error
+	TrafficAllowInvalidTLS(deviceID string) bool
+}
+
 // trafficSetuper is the gateway's part of the setup.
 type trafficSetuper interface {
 	TrafficSetup(deviceID string) (gateway.TrafficSetup, error)
@@ -44,13 +53,15 @@ const trafficEvery = 2 * time.Second
 
 // trafficState is the switch's part of the client.
 type trafficState struct {
-	on      map[string]bool // Traffic(id), read with the devices
-	busy    map[string]bool // a SetTraffic is under way
-	open    map[string]bool // the person has the phone's setup open
-	setup   map[string]gateway.TrafficSetup
-	at      map[string]time.Time // when setup was read
-	loading map[string]bool
-	routing map[string]bool // a SetTrafficRoute is under way
+	on          map[string]bool // Traffic(id), read with the devices
+	monitor     map[string]bool // local always-on monitor is active
+	monitorBusy map[string]bool
+	busy        map[string]bool // a SetTraffic is under way
+	open        map[string]bool // the person has the phone's setup open
+	setup       map[string]gateway.TrafficSetup
+	at          map[string]time.Time // when setup was read
+	loading     map[string]bool
+	routing     map[string]bool // a SetTrafficRoute is under way
 	// newHost is what the person types into Never decrypt, bad the host
 	// it refused; blocking: a SetTrafficBlocklist is under way.
 	newHost  map[string]string
@@ -60,7 +71,7 @@ type trafficState struct {
 
 func (s *trafficState) init() {
 	if s.on == nil {
-		*s = trafficState{on: map[string]bool{}, busy: map[string]bool{}, open: map[string]bool{},
+		*s = trafficState{on: map[string]bool{}, monitor: map[string]bool{}, monitorBusy: map[string]bool{}, busy: map[string]bool{}, open: map[string]bool{},
 			setup: map[string]gateway.TrafficSetup{}, at: map[string]time.Time{}, loading: map[string]bool{},
 			routing: map[string]bool{}, newHost: map[string]string{}, bad: map[string]string{}, blocking: map[string]bool{}}
 	}
@@ -96,13 +107,35 @@ func (a *app) setTraffics(on map[string]bool) {
 // forgetTraffic drops what the client keeps of a removed phone.
 func (a *app) forgetTraffic(id string) {
 	a.closeTrafficSetup(id)
-	for _, m := range []map[string]bool{a.traffic.on, a.traffic.busy, a.traffic.loading, a.traffic.routing, a.traffic.blocking} {
+	for _, m := range []map[string]bool{a.traffic.on, a.traffic.monitor, a.traffic.monitorBusy, a.traffic.busy, a.traffic.loading, a.traffic.routing, a.traffic.blocking} {
 		delete(m, id)
 	}
 	delete(a.traffic.setup, id)
 	delete(a.traffic.at, id)
 	delete(a.traffic.newHost, id)
 	delete(a.traffic.bad, id)
+}
+
+// ensureTrafficMonitor starts the local capture once the person has enabled
+// network traffic for this phone. It is deliberately initiated by the
+// desktop panel, so agent-only use keeps its original task-scoped behavior.
+func (a *app) ensureTrafficMonitor(id string) {
+	m, ok := a.api.(trafficMonitorSetter)
+	if !ok || !a.traffic.on[id] || a.traffic.monitor[id] || a.traffic.monitorBusy[id] {
+		return
+	}
+	a.traffic.monitorBusy[id] = true
+	go func() {
+		err := m.SetTrafficMonitor(id, true)
+		a.post(func() {
+			a.traffic.monitorBusy[id] = false
+			if err == nil {
+				a.traffic.monitor[id] = true
+			} else {
+				a.toasts = append(a.toasts, "无法启动实时接口监听："+err.Error())
+			}
+		})
+	}()
 }
 
 // setTraffic turns reading a phone's traffic on or off.
@@ -115,6 +148,7 @@ func (a *app) setTraffic(d gateway.DeviceView, on bool) {
 	a.traffic.init()
 	a.traffic.on[id], a.traffic.busy[id] = on, true
 	if !on {
+		delete(a.traffic.monitor, id)
 		a.closeTrafficSetup(id)
 	}
 	go func() {
@@ -124,6 +158,27 @@ func (a *app) setTraffic(d gateway.DeviceView, on bool) {
 			a.traffic.busy[id], a.traffic.on[id] = false, now
 			if err != nil {
 				a.toasts = append(a.toasts, locales.TrafficChangeFailed(name, err.Error()))
+			}
+		})
+	}()
+}
+
+// setTrafficAllowInvalidTLS changes the local-only upstream certificate mode.
+// It is intentionally separate from the agent traffic permission and is
+// never sent through MCP.
+func (a *app) setTrafficAllowInvalidTLS(d gateway.DeviceView, on bool) {
+	ts, ok := a.api.(trafficTLSSetter)
+	id := d.Info.ID
+	if !ok || a.trafficTLSBusy[id] {
+		return
+	}
+	a.trafficTLSBusy[id] = true
+	go func() {
+		err := ts.SetTrafficAllowInvalidTLS(id, on)
+		a.post(func() {
+			a.trafficTLSBusy[id] = false
+			if err != nil {
+				a.toasts = append(a.toasts, "无法切换上游证书校验："+err.Error())
 			}
 		})
 	}()
@@ -256,6 +311,13 @@ func (a *app) trafficRow(c *mg.Context, d gateway.DeviceView, last bool) {
 	}
 	if !on {
 		return
+	}
+	if tls, ok := a.api.(trafficTLSSetter); ok {
+		allow := tls.TrafficAllowInvalidTLS(id)
+		desc := "上游证书地址不匹配时仍尝试解密，仅用于内部测试；手机仍需信任 Superman CA。"
+		if a.toggleRowFor(c, "traffic-invalid-tls-"+id, "允许上游证书不匹配", desc, last, &allow) {
+			a.setTrafficAllowInvalidTLS(d, allow)
+		}
 	}
 	if _, ok := a.api.(trafficSetuper); !ok {
 		return
