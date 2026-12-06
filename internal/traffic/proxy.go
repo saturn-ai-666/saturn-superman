@@ -3,8 +3,11 @@ package traffic
 import (
 	"bufio"
 	"bytes"
+	"compress/flate"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"html"
@@ -13,11 +16,14 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/net/http2"
 )
 
 // Proxy is the HTTP proxy a phone sends its web requests through while an
@@ -30,7 +36,7 @@ import (
 // untouched for a while, as a tunnel it lists as not decrypted.
 //
 // It speaks HTTP/1.1 to the phone (it offers only http/1.1 in the
-// handshake), and passes no WebSocket connections yet.
+// handshake), and proxies WebSocket upgrades with bounded frame capture.
 //
 // It connects to no address on this computer (loopback, its own
 // interfaces), and none that is unspecified, link-local (cloud metadata at
@@ -51,6 +57,11 @@ import (
 type Proxy struct {
 	CA    *CA
 	Store *Store
+	// Plugins receives mitmproxy-style lifecycle events. It is optional; a
+	// nil registry keeps the proxy's hot path unchanged.
+	Plugins *PluginRegistry
+	// Events is an optional non-blocking live stream for local panels.
+	Events *EventHub
 	// Client says which phone a connection from addr comes from, and
 	// whether the proxy takes it at all; setup is true for a listener that
 	// serves only the setup files (ListenSetup). It is asked for each
@@ -64,8 +75,20 @@ type Proxy struct {
 	// passes a clock that never gives the same time twice.
 	Now func() time.Time
 	// Transport sends requests on; nil connects directly and checks the
-	// servers' certificates.
-	Transport http.RoundTripper
+	// servers' certificates. When AllowInvalidTLS says so for a phone, the
+	// default transport skips only the upstream hostname/chain check for that
+	// phone. This is a local internal-test setting; the phone still has to
+	// trust the proxy CA.
+	Transport       http.RoundTripper
+	AllowInvalidTLS func(device string) bool
+	// TLSClientConfig supplies the client certificate/trust configuration for
+	// upstream HTTPS and mTLS. The returned config is cloned before use and is
+	// cached per device. A nil result uses Go's normal system roots.
+	TLSClientConfig func(device string) *tls.Config
+	// UpstreamProxy routes normal HTTP and HTTPS requests through a static
+	// upstream HTTP proxy. HTTPS uses CONNECT; HTTP/3/QUIC remains a direct
+	// transport because an HTTP proxy cannot carry QUIC datagrams.
+	UpstreamProxy *url.URL
 	// Dial connects the tunnels, and the requests when Transport is nil;
 	// nil dials directly, refusing the addresses above. A Dial set here
 	// makes no such check (tests).
@@ -73,18 +96,27 @@ type Proxy struct {
 	// Blocked says whether a phone's host is one Superman never decrypts or
 	// records beyond its host; nil blocks only BlockedHosts.
 	Blocked func(device, host string) bool
-	Log     *slog.Logger
+	// TransparentClient identifies a phone for raw connections redirected by
+	// a packet adapter. It is separate from Client because the normal proxy's
+	// listener map may be refreshed while a packet adapter is already active.
+	TransparentClient func(netip.Addr) (device string, ok bool)
+	Log               *slog.Logger
 
-	once sync.Once
-	tr   http.RoundTripper
+	trMu               sync.Mutex
+	trSecure           http.RoundTripper
+	trInsecure         http.RoundTripper
+	trSecureByDevice   map[string]http.RoundTripper
+	trInsecureByDevice map[string]http.RoundTripper
 
 	mu        sync.Mutex
 	listeners map[string]net.Listener
 	// setupOnly: the listeners that serve only the setup files, to the
 	// proxy address their PAC file names.
-	setupOnly map[string]string
-	conns     map[net.Conn]string // open connections, by the listener's address
-	pinned    map[string]time.Time
+	setupOnly       map[string]string
+	transparent     map[string]func(netip.AddrPort, netip.AddrPort) (string, error)
+	transparentConn map[string]func(net.Conn, netip.AddrPort, netip.AddrPort) (string, error)
+	conns           map[net.Conn]string // open connections, by the listener's address
+	pinned          map[string]time.Time
 	// via: CONNECT hosts (mostly addresses) inside whose connections an
 	// app named a blocked host, to that host, for a while.
 	via      map[string]viaHost
@@ -99,6 +131,21 @@ type Proxy struct {
 	ownMu sync.Mutex
 	own   map[netip.Addr]bool // this computer's addresses
 	ownAt time.Time
+}
+
+func (p *Proxy) emit(ctx context.Context, e *Event) error {
+	if e.At.IsZero() {
+		e.At = p.now()
+	}
+	if p.Plugins != nil {
+		if err := p.Plugins.Emit(ctx, e); err != nil {
+			return err
+		}
+	}
+	if p.Events != nil {
+		p.Events.Publish(e)
+	}
+	return nil
 }
 
 type limits struct {
@@ -175,6 +222,83 @@ func (p *Proxy) Listen(addr string) (string, error) { return p.listen(addr, "") 
 // accepts.
 func (p *Proxy) ListenSetup(addr, proxy string) (string, error) { return p.listen(addr, proxy) }
 
+// ListenTransparentTCP accepts raw phone TCP connections redirected by a
+// privileged host adapter. Unlike Listen, clients do not send CONNECT: the
+// resolver supplies the original destination and the proxy detects plain HTTP
+// or terminates TLS directly.
+func (p *Proxy) ListenTransparentTCP(addr string, resolve func(netip.AddrPort) (string, error)) (string, error) {
+	if resolve == nil {
+		return "", errors.New("traffic: transparent TCP destination resolver is nil")
+	}
+	return p.ListenTransparentTCPWithResolver(addr, func(_ netip.AddrPort, remote netip.AddrPort) (string, error) {
+		return resolve(remote)
+	})
+}
+
+// ListenTransparentTCPWithResolver is the packet-adapter form of the raw TCP
+// listener. The local listener endpoint is passed as well as the phone
+// endpoint so a NAT adapter can disambiguate concurrent original targets.
+func (p *Proxy) ListenTransparentTCPWithResolver(addr string, resolve func(local, remote netip.AddrPort) (string, error)) (string, error) {
+	if resolve == nil {
+		return "", errors.New("traffic: transparent TCP destination resolver is nil")
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return "", err
+	}
+	at := ln.Addr().String()
+	p.mu.Lock()
+	if p.listeners == nil {
+		p.listeners = map[string]net.Listener{}
+		p.setupOnly = map[string]string{}
+		p.transparent = map[string]func(netip.AddrPort, netip.AddrPort) (string, error){}
+		p.transparentConn = map[string]func(net.Conn, netip.AddrPort, netip.AddrPort) (string, error){}
+		p.conns = map[net.Conn]string{}
+	}
+	if _, exists := p.listeners[at]; exists {
+		p.mu.Unlock()
+		_ = ln.Close()
+		return "", fmt.Errorf("traffic: %s is already listening", at)
+	}
+	p.listeners[at] = ln
+	p.transparent[at] = resolve
+	p.mu.Unlock()
+	go p.accept(ln, at)
+	return at, nil
+}
+
+// ListenTransparentTCPWithConnResolver is the socket-option form used by
+// Linux REDIRECT/TPROXY adapters. The resolver receives the accepted socket,
+// allowing it to query SO_ORIGINAL_DST before the proxy starts reading bytes.
+func (p *Proxy) ListenTransparentTCPWithConnResolver(addr string, resolve func(net.Conn, netip.AddrPort, netip.AddrPort) (string, error)) (string, error) {
+	if resolve == nil {
+		return "", errors.New("traffic: transparent TCP connection resolver is nil")
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return "", err
+	}
+	at := ln.Addr().String()
+	p.mu.Lock()
+	if p.listeners == nil {
+		p.listeners = map[string]net.Listener{}
+		p.setupOnly = map[string]string{}
+		p.transparent = map[string]func(netip.AddrPort, netip.AddrPort) (string, error){}
+		p.transparentConn = map[string]func(net.Conn, netip.AddrPort, netip.AddrPort) (string, error){}
+		p.conns = map[net.Conn]string{}
+	}
+	if _, exists := p.listeners[at]; exists {
+		p.mu.Unlock()
+		_ = ln.Close()
+		return "", fmt.Errorf("traffic: %s is already listening", at)
+	}
+	p.listeners[at] = ln
+	p.transparentConn[at] = resolve
+	p.mu.Unlock()
+	go p.accept(ln, at)
+	return at, nil
+}
+
 func (p *Proxy) listen(addr, setupFor string) (string, error) {
 	p.mu.Lock()
 	if _, ok := p.listeners[addr]; ok {
@@ -195,6 +319,8 @@ func (p *Proxy) listen(addr, setupFor string) (string, error) {
 	if p.listeners == nil {
 		p.listeners = map[string]net.Listener{}
 		p.setupOnly = map[string]string{}
+		p.transparent = map[string]func(netip.AddrPort, netip.AddrPort) (string, error){}
+		p.transparentConn = map[string]func(net.Conn, netip.AddrPort, netip.AddrPort) (string, error){}
 		p.conns = map[net.Conn]string{}
 	}
 	p.listeners[at] = ln
@@ -212,6 +338,8 @@ func (p *Proxy) Stop(addr string) {
 	ln := p.listeners[addr]
 	delete(p.listeners, addr)
 	delete(p.setupOnly, addr)
+	delete(p.transparent, addr)
+	delete(p.transparentConn, addr)
 	var open []net.Conn
 	for c, at := range p.conns {
 		if at == addr {
@@ -281,6 +409,10 @@ func (p *Proxy) accept(ln net.Listener, at string) {
 		p.conns[c] = at
 		p.nconns++
 		p.mu.Unlock()
+		p.mu.Lock()
+		transparent := p.transparent[at]
+		transparentConn := p.transparentConn[at]
+		p.mu.Unlock()
 		go func() {
 			defer func() {
 				p.mu.Lock()
@@ -289,7 +421,13 @@ func (p *Proxy) accept(ln net.Listener, at string) {
 				p.mu.Unlock()
 				c.Close()
 			}()
-			p.serve(c, at)
+			if transparentConn != nil {
+				p.serveTransparentConn(c, at, transparentConn)
+			} else if transparent != nil {
+				p.serveTransparent(c, at, transparent)
+			} else {
+				p.serve(c, at)
+			}
 		}()
 	}
 }
@@ -315,14 +453,18 @@ type conn struct {
 	device string
 	client netip.Addr
 	setup  bool // it came to a setup listener
+	tls    *tls.ConnectionState
 }
 
 // take says whether the proxy takes a connection from addr now.
 func (p *Proxy) take(addr netip.Addr, setup bool) (conn, bool) {
-	if p.Client == nil {
-		return conn{}, false
+	var dev string
+	var ok bool
+	if !setup && p.TransparentClient != nil {
+		dev, ok = p.TransparentClient(addr.Unmap())
+	} else if p.Client != nil {
+		dev, ok = p.Client(addr.Unmap(), setup)
 	}
-	dev, ok := p.Client(addr.Unmap(), setup)
 	return conn{device: dev, client: addr.Unmap(), setup: setup}, ok
 }
 
@@ -442,7 +584,7 @@ func (p *Proxy) serve(c net.Conn, at string) {
 				}
 				continue
 			}
-			if !p.forward(c, req, cx, "", false) {
+			if !p.forward(c, br, req, cx, "", false) {
 				return
 			}
 		}
@@ -548,7 +690,7 @@ const caPage = `<!doctype html>
 // forward passes one request on and its response back, and keeps both.
 // target is where a decrypted request goes ("host:443"); "" for plain
 // HTTP. It returns whether the connection goes on.
-func (p *Proxy) forward(w io.Writer, req *http.Request, cx conn, target string, decrypted bool) bool {
+func (p *Proxy) forward(w io.Writer, clientReader io.Reader, req *http.Request, cx conn, target string, decrypted bool) bool {
 	start := p.now()
 	gen := p.gen(cx.device)
 	keep := p.Record == nil || p.Record(cx.device)
@@ -571,12 +713,38 @@ func (p *Proxy) forward(w io.Writer, req *http.Request, cx conn, target string, 
 		}
 		keep = false
 	}
-	r := Request{Device: cx.device, Client: cx.client, Start: start, Method: req.Method, Host: host, Decrypted: true}
+	r := Request{Device: cx.device, Client: cx.client, Start: start, Method: req.Method, Protocol: req.Proto,
+		Host: host, Decrypted: true, TLS: tlsInfo(cx.tls)}
 	r.URL = displayURL(req, decrypted)
-	r.Headers = headerList(req.Header)
+	if err := p.emit(context.Background(), &Event{Kind: EventRequestHeaders, Request: &r, HTTPRequest: req}); err != nil {
+		r.End, r.Failed, r.Note = time.Now(), true, "plugin rejected request: "+shortErr(err)
+		p.keep(keep, gen, r, Bodies{})
+		writeError(w, http.StatusForbidden, "Superman's traffic plugin rejected this request.")
+		return false
+	}
+	// A plugin may have changed the request before it is sent upstream.
+	host = req.URL.Hostname()
+	if host == "" {
+		host = hostOnly(req.Host)
+	}
+	r.Method, r.Host, r.URL, r.Headers = req.Method, host, displayURL(req, decrypted), headerList(req.Header)
+	requestBody, _ := materializeSmallRequestBody(req)
+	// requestheaders is the early hook; request is the mitmproxy-style flow
+	// hook after Superman has normalized the request metadata and before it is
+	// sent upstream.
+	if err := p.emit(context.Background(), &Event{Kind: EventRequest, Request: &r, HTTPRequest: req, RequestBody: requestBody}); err != nil {
+		r.End, r.Failed, r.Note = time.Now(), true, "plugin rejected request: "+shortErr(err)
+		p.keep(keep, gen, r, Bodies{})
+		writeError(w, http.StatusForbidden, "Superman's traffic plugin rejected this request.")
+		return false
+	}
+	if websocketRequest(req) {
+		r.WebSocket = true
+		return p.forwardWebSocket(w, clientReader, req, cx, target, decrypted, r, keep, gen)
+	}
 	if req.Header.Get("Upgrade") != "" {
-		r.End, r.Failed, r.Note = time.Now(), true, "a WebSocket or other upgrade, which Superman's proxy does not pass on yet"
-		writeError(w, http.StatusNotImplemented, "Superman's proxy does not pass WebSocket connections on yet.")
+		r.End, r.Failed, r.Note = time.Now(), true, "an HTTP upgrade Superman's proxy does not support"
+		writeError(w, http.StatusNotImplemented, "Superman's proxy does not support this HTTP upgrade.")
 		p.keep(keep, gen, r, Bodies{})
 		return false
 	}
@@ -591,25 +759,67 @@ func (p *Proxy) forward(w io.Writer, req *http.Request, cx conn, target string, 
 	removeHop(req.Header)
 	reqBody := &capture{}
 	if req.Body != nil && req.Body != http.NoBody {
-		req.Body = &teeBody{ReadCloser: req.Body, c: reqBody}
+		if p.Plugins != nil {
+			req.ContentLength = -1
+			req.Header.Del("Content-Length")
+		}
+		req.Body = &teeBody{ReadCloser: req.Body, c: reqBody, onRead: func(payload []byte) ([]byte, bool, error) {
+			chunk := StreamChunk{At: time.Now(), FromClient: true, Payload: payload}
+			if err := p.emit(context.Background(), &Event{Kind: EventRequestBodyChunk, Request: &r, Chunk: &chunk}); err != nil {
+				return nil, false, err
+			}
+			return chunk.Payload, !chunk.Drop, nil
+		}}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	resp, err := p.transport().RoundTrip(req.WithContext(ctx))
+	resp, err := p.transport(cx.device).RoundTrip(req.WithContext(ctx))
 	if err != nil {
 		r.End, r.Failed, r.Note = time.Now(), true, shortErr(err)
 		r.Sent = reqBody.n
+		_ = p.emit(context.Background(), &Event{Kind: EventError, Request: &r, HTTPRequest: req, Err: err})
 		writeError(w, http.StatusBadGateway, "Superman's proxy could not reach the server: "+shortErr(err))
 		p.keep(keep, gen, r, Bodies{Request: reqBody.bytes(), RequestCut: reqBody.cut(), RequestType: req.Header.Get("Content-Type"),
 			RequestEncoding: req.Header.Get("Content-Encoding")})
 		return false
 	}
 	defer resp.Body.Close()
+	responseProtocol := resp.Proto
 	removeHop(resp.Header)
 	r.Status = resp.StatusCode
 	r.ResponseHeaders = headerList(resp.Header)
+	if err := p.emit(context.Background(), &Event{Kind: EventResponseHeaders, Request: &r, HTTPRequest: req, HTTPResponse: resp}); err != nil {
+		r.End, r.Failed, r.Note = time.Now(), true, "plugin rejected response: "+shortErr(err)
+		p.keep(keep, gen, r, Bodies{Request: reqBody.bytes(), RequestCut: reqBody.cut(), RequestType: req.Header.Get("Content-Type"), RequestEncoding: req.Header.Get("Content-Encoding")})
+		writeError(w, http.StatusBadGateway, "Superman's traffic plugin rejected this response.")
+		return false
+	}
+	responseHooked := false
+	if p.Plugins != nil {
+		if body, ok := materializeSmallResponseBody(resp); ok {
+			if err := p.emit(context.Background(), &Event{Kind: EventResponse, Request: &r, HTTPRequest: req, HTTPResponse: resp, RequestBody: reqBody.bytes(), ResponseBody: body}); err != nil {
+				r.End, r.Failed, r.Note = time.Now(), true, "plugin rejected response: "+shortErr(err)
+				p.keep(keep, gen, r, Bodies{Request: reqBody.bytes(), Response: body, RequestType: req.Header.Get("Content-Type"), ResponseType: resp.Header.Get("Content-Type")})
+				writeError(w, http.StatusBadGateway, "Superman's traffic plugin rejected this response.")
+				return false
+			}
+			responseHooked = true
+			r.Status, r.ResponseHeaders = resp.StatusCode, headerList(resp.Header)
+		}
+	}
+	if p.Plugins != nil {
+		resp.ContentLength = -1
+		resp.Header.Del("Content-Length")
+	}
+	r.ResponseHeaders = headerList(resp.Header)
 	respBody := &capture{}
-	resp.Body = &teeBody{ReadCloser: resp.Body, c: respBody}
+	resp.Body = &teeBody{ReadCloser: resp.Body, c: respBody, onRead: func(payload []byte) ([]byte, bool, error) {
+		chunk := StreamChunk{At: time.Now(), FromClient: false, Payload: payload}
+		if err := p.emit(context.Background(), &Event{Kind: EventResponseBodyChunk, Request: &r, Chunk: &chunk}); err != nil {
+			return nil, false, err
+		}
+		return chunk.Payload, !chunk.Drop, nil
+	}}
 	resp.Proto, resp.ProtoMajor, resp.ProtoMinor = "HTTP/1.1", 1, 1
 	resp.TransferEncoding = nil
 	if resp.ContentLength < 0 && bodyAllowed(req.Method, resp.StatusCode) {
@@ -618,14 +828,411 @@ func (p *Proxy) forward(w io.Writer, req *http.Request, cx conn, target string, 
 	resp.Close = clientClose
 	werr := resp.Write(w)
 	r.End, r.Sent, r.Received = time.Now(), reqBody.n, respBody.n
+	r.RequestTrailers = headerList(req.Trailer)
+	r.ResponseTrailers = headerList(resp.Trailer)
+	if r.Protocol == "" {
+		r.Protocol = responseProtocol
+	}
 	if werr != nil {
 		r.Failed, r.Note = true, "the connection to the phone broke: "+shortErr(werr)
+		_ = p.emit(context.Background(), &Event{Kind: EventError, Request: &r, HTTPRequest: req, HTTPResponse: resp, Err: werr})
 	}
 	p.keep(keep, gen, r, Bodies{
 		Request: reqBody.bytes(), RequestCut: reqBody.cut(), RequestType: req.Header.Get("Content-Type"), RequestEncoding: req.Header.Get("Content-Encoding"),
 		Response: respBody.bytes(), ResponseCut: respBody.cut(), ResponseType: resp.Header.Get("Content-Type"), ResponseEncoding: resp.Header.Get("Content-Encoding"),
 	})
+	if !responseHooked {
+		_ = p.emit(context.Background(), &Event{Kind: EventResponse, Request: &r, HTTPRequest: req, HTTPResponse: resp, RequestBody: reqBody.bytes(), ResponseBody: respBody.bytes()})
+	}
+	_ = p.emit(context.Background(), &Event{Kind: EventFlowEnd, Request: &r})
 	return werr == nil && !clientClose
+}
+
+func websocketRequest(req *http.Request) bool {
+	return strings.EqualFold(req.Header.Get("Upgrade"), "websocket")
+}
+
+// forwardWebSocket proxies the HTTP upgrade and then relays WebSocket frames
+// in both directions while recording bounded text/binary payloads. The
+// initial request is stored before the relay starts so the desktop can show a
+// live connection even when the socket remains open for minutes.
+func (p *Proxy) forwardWebSocket(w io.Writer, clientReader io.Reader, req *http.Request, cx conn, target string, decrypted bool, r Request, keep bool, gen int) bool {
+	out := new(http.Request)
+	*out = *req
+	out.Header = req.Header.Clone()
+	if req.URL != nil {
+		u := *req.URL
+		u.Scheme, u.Host = "", ""
+		out.URL = &u
+	}
+	out.RequestURI = ""
+	out.Header.Del("Proxy-Connection")
+	out.Header.Del("Proxy-Authorization")
+	serverName := req.URL.Hostname()
+	if serverName == "" {
+		serverName = hostOnly(req.Host)
+	}
+	dialTarget := target
+	if dialTarget == "" {
+		dialTarget = hostPort(req.Host, "80")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
+	up, err := p.dial(ctx, "tcp", dialTarget)
+	if err != nil {
+		cancel()
+		r.End, r.Failed, r.Note = time.Now(), true, shortErr(err)
+		_ = p.emit(context.Background(), &Event{Kind: EventError, Request: &r, HTTPRequest: req, Err: err})
+		p.keep(keep, gen, r, Bodies{})
+		return false
+	}
+	defer up.Close()
+	if decrypted {
+		cfg := &tls.Config{ServerName: serverName, NextProtos: []string{"http/1.1"}}
+		if p.AllowInvalidTLS != nil && p.AllowInvalidTLS(cx.device) {
+			cfg.InsecureSkipVerify = true // explicit local internal-test mode
+		}
+		tlsUp := tls.Client(up, cfg)
+		if err := tlsUp.HandshakeContext(ctx); err != nil {
+			cancel()
+			r.End, r.Failed, r.Note = time.Now(), true, shortErr(err)
+			p.keep(keep, gen, r, Bodies{})
+			return false
+		}
+		up = tlsUp
+	}
+	cancel()
+	if err := out.Write(up); err != nil {
+		r.End, r.Failed, r.Note = time.Now(), true, shortErr(err)
+		_ = p.emit(context.Background(), &Event{Kind: EventError, Request: &r, HTTPRequest: req, Err: err})
+		p.keep(keep, gen, r, Bodies{})
+		return false
+	}
+	upReader := bufio.NewReader(up)
+	resp, err := http.ReadResponse(upReader, out)
+	if err != nil {
+		r.End, r.Failed, r.Note = time.Now(), true, shortErr(err)
+		_ = p.emit(context.Background(), &Event{Kind: EventError, Request: &r, HTTPRequest: req, Err: err})
+		p.keep(keep, gen, r, Bodies{})
+		return false
+	}
+	removeHopForWebSocket(resp.Header)
+	r.Status, r.ResponseHeaders = resp.StatusCode, headerList(resp.Header)
+	if resp.StatusCode != http.StatusSwitchingProtocols || !strings.EqualFold(resp.Header.Get("Upgrade"), "websocket") {
+		_ = resp.Write(w)
+		r.End = time.Now()
+		p.keep(keep, gen, r, Bodies{})
+		return false
+	}
+	if err := resp.Write(w); err != nil {
+		r.End, r.Failed, r.Note = time.Now(), true, shortErr(err)
+		_ = p.emit(context.Background(), &Event{Kind: EventError, Request: &r, HTTPRequest: req, HTTPResponse: resp, Err: err})
+		p.keep(keep, gen, r, Bodies{})
+		return false
+	}
+	_ = p.emit(context.Background(), &Event{Kind: EventWebSocketStart, Request: &r, HTTPRequest: req, HTTPResponse: resp})
+	clientConn, _ := w.(net.Conn)
+	var id string
+	stored := false
+	if keep && p.Store != nil {
+		id, stored = p.Store.AddSince(gen, r, Bodies{})
+	}
+	appendFrame := func(f *WebSocketFrame) error {
+		snapshot := *f
+		snapshot.Payload = append([]byte(nil), f.Payload...)
+		event := &Event{Kind: EventWebSocketFrame, Request: &r, Frame: &snapshot}
+		if err := p.emit(context.Background(), event); err != nil {
+			return err
+		}
+		if event.Drop {
+			snapshot.Drop = true
+		}
+		*f = snapshot
+		if stored {
+			p.Store.AppendWebSocketFrame(cx.device, id, snapshot)
+		}
+		return nil
+	}
+	appendMessage := func(m *WebSocketMessage) error {
+		snapshot := *m
+		snapshot.Payload = append([]byte(nil), m.Payload...)
+		if err := p.emit(context.Background(), &Event{Kind: EventWebSocketMessage, Request: &r, Message: &snapshot}); err != nil {
+			return err
+		}
+		*m = snapshot
+		if stored {
+			p.Store.AppendWebSocketMessage(cx.device, id, snapshot)
+		}
+		return nil
+	}
+	deflate := strings.Contains(strings.ToLower(resp.Header.Get("Sec-WebSocket-Extensions")), "permessage-deflate")
+	left, right := relayWebSocket(w, clientConn, clientReader, upReader, up, deflate, appendFrame, appendMessage)
+	if stored {
+		p.Store.FinishWebSocket(cx.device, id, http.StatusSwitchingProtocols, r.ResponseHeaders, time.Now(), left.err != nil && right.err != nil, "")
+	} else {
+		r.End, r.Sent, r.Received = time.Now(), left.n, right.n
+	}
+	_ = p.emit(context.Background(), &Event{Kind: EventWebSocketEnd, Request: &r, HTTPRequest: req, HTTPResponse: resp})
+	_ = p.emit(context.Background(), &Event{Kind: EventFlowEnd, Request: &r})
+	return false
+}
+
+func removeHopForWebSocket(h http.Header) {
+	h.Del("Proxy-Connection")
+	h.Del("Proxy-Authenticate")
+	h.Del("Proxy-Authorization")
+	h.Del("Keep-Alive")
+	h.Del("Trailer")
+	h.Del("Transfer-Encoding")
+}
+
+type websocketRelayResult struct {
+	n   int64
+	err error
+}
+
+func relayWebSocket(clientWriter io.Writer, clientConn net.Conn, clientReader io.Reader, upstreamReader io.Reader, upstream net.Conn, deflate bool, appendFrame func(*WebSocketFrame) error, appendMessage func(*WebSocketMessage) error) (websocketRelayResult, websocketRelayResult) {
+	results := make(chan websocketRelayResult, 2)
+	go func() {
+		results <- copyWebSocketFrames(upstream, clientReader, true, deflate, appendFrame, appendMessage)
+	}()
+	go func() {
+		results <- copyWebSocketFrames(clientWriter, upstreamReader, false, deflate, appendFrame, appendMessage)
+	}()
+	first := <-results
+	if clientConn != nil {
+		closeWrite(clientConn)
+	}
+	closeWrite(upstream)
+	second := <-results
+	return first, second
+}
+
+func copyWebSocketFrames(dst io.Writer, src io.Reader, fromClient, deflate bool, appendFrame func(*WebSocketFrame) error, appendMessage func(*WebSocketMessage) error) websocketRelayResult {
+	var total int64
+	assembler := websocketMessageAssembler{deflate: deflate}
+	for {
+		raw, frame, err := readWebSocketFrame(src, fromClient)
+		if err != nil {
+			return websocketRelayResult{n: total, err: err}
+		}
+		original := frame
+		if err := appendFrame(&frame); err != nil {
+			return websocketRelayResult{n: total, err: err}
+		}
+		if frame.Drop {
+			if frame.Opcode == 8 {
+				return websocketRelayResult{n: total}
+			}
+			continue
+		}
+		if websocketFrameChanged(original, frame) {
+			if frame.Cut {
+				return websocketRelayResult{n: total, err: errors.New("traffic: addon cannot mutate a truncated WebSocket frame")}
+			}
+			raw, err = encodeWebSocketFrame(frame, fromClient)
+			if err != nil {
+				return websocketRelayResult{n: total, err: err}
+			}
+		}
+		if err := writeAll(dst, raw); err != nil {
+			return websocketRelayResult{n: total, err: err}
+		}
+		total += int64(len(raw))
+		if message, ok := assembler.add(frame); ok {
+			if err := appendMessage(&message); err != nil {
+				return websocketRelayResult{n: total, err: err}
+			}
+		}
+		if frame.Opcode == 8 {
+			return websocketRelayResult{n: total}
+		}
+	}
+}
+
+func websocketFrameChanged(before, after WebSocketFrame) bool {
+	return before.Opcode != after.Opcode || before.Fin != after.Fin || before.RSV1 != after.RSV1 || !bytes.Equal(before.Payload, after.Payload)
+}
+
+// encodeWebSocketFrame creates a valid wire frame from the bounded frame
+// model. Client-to-server frames are masked as required by RFC 6455; the
+// payload is the unmasked representation exposed to addons.
+func encodeWebSocketFrame(frame WebSocketFrame, fromClient bool) ([]byte, error) {
+	payload := frame.Payload
+	if len(payload) > 0x7fffffff {
+		return nil, errors.New("traffic: WebSocket addon payload is too large")
+	}
+	first := byte(frame.Opcode & 0x0f)
+	if frame.Fin {
+		first |= 0x80
+	}
+	if frame.RSV1 {
+		first |= 0x40
+	}
+	out := []byte{first, 0}
+	masked := fromClient
+	length := len(payload)
+	if length < 126 {
+		out[1] = byte(length)
+	} else if uint64(length) <= 0xffff {
+		out[1] = 126
+		var b [2]byte
+		binary.BigEndian.PutUint16(b[:], uint16(length))
+		out = append(out, b[:]...)
+	} else {
+		out[1] = 127
+		var b [8]byte
+		binary.BigEndian.PutUint64(b[:], uint64(length))
+		out = append(out, b[:]...)
+	}
+	if masked {
+		out[1] |= 0x80
+		var mask [4]byte
+		if _, err := rand.Read(mask[:]); err != nil {
+			return nil, err
+		}
+		out = append(out, mask[:]...)
+		for i, value := range payload {
+			out = append(out, value^mask[i%4])
+		}
+		return out, nil
+	}
+	return append(out, payload...), nil
+}
+
+func readWebSocketFrame(src io.Reader, fromClient bool) ([]byte, WebSocketFrame, error) {
+	var first [2]byte
+	if _, err := io.ReadFull(src, first[:]); err != nil {
+		return nil, WebSocketFrame{}, err
+	}
+	length := uint64(first[1] & 0x7f)
+	headerLen := 2
+	if length == 126 {
+		var b [2]byte
+		if _, err := io.ReadFull(src, b[:]); err != nil {
+			return nil, WebSocketFrame{}, err
+		}
+		length, headerLen = uint64(binary.BigEndian.Uint16(b[:])), 4
+	} else if length == 127 {
+		var b [8]byte
+		if _, err := io.ReadFull(src, b[:]); err != nil {
+			return nil, WebSocketFrame{}, err
+		}
+		length, headerLen = binary.BigEndian.Uint64(b[:]), 10
+	}
+	if length > 16<<20 {
+		return nil, WebSocketFrame{}, errors.New("websocket frame is too large")
+	}
+	masked := first[1]&0x80 != 0
+	if masked {
+		headerLen += 4
+	}
+	raw := make([]byte, headerLen+int(length))
+	raw[0], raw[1] = first[0], first[1]
+	if _, err := io.ReadFull(src, raw[2:headerLen]); err != nil {
+		return nil, WebSocketFrame{}, err
+	}
+	if _, err := io.ReadFull(src, raw[headerLen:]); err != nil {
+		return nil, WebSocketFrame{}, err
+	}
+	captureLen := min(int(length), WebSocketFrameMax)
+	payload := append([]byte(nil), raw[headerLen:headerLen+captureLen]...)
+	if masked {
+		mask := raw[headerLen-4 : headerLen]
+		for i := range payload {
+			payload[i] ^= mask[i%4]
+		}
+	}
+	return raw, WebSocketFrame{At: time.Now(), FromClient: fromClient, Opcode: first[0] & 0x0f,
+		Fin: first[0]&0x80 != 0, RSV1: first[0]&0x40 != 0, Payload: payload, Cut: uint64(captureLen) < length}, nil
+}
+
+type websocketMessageAssembler struct {
+	deflate    bool
+	active     bool
+	fromClient bool
+	opcode     byte
+	started    time.Time
+	payload    []byte
+	frames     int
+	compressed bool
+	cut        bool
+}
+
+func (a *websocketMessageAssembler) add(frame WebSocketFrame) (WebSocketMessage, bool) {
+	// Control frames never become semantic messages.
+	if frame.Opcode >= 8 {
+		return WebSocketMessage{}, false
+	}
+	switch frame.Opcode {
+	case 1, 2:
+		if a.active {
+			return WebSocketMessage{}, false
+		}
+		a.active, a.fromClient, a.opcode, a.started = true, frame.FromClient, frame.Opcode, frame.At
+		a.payload = a.payload[:0]
+		a.frames, a.compressed, a.cut = 0, frame.RSV1 && a.deflate, false
+	case 0:
+		if !a.active || frame.FromClient != a.fromClient {
+			return WebSocketMessage{}, false
+		}
+	default:
+		return WebSocketMessage{}, false
+	}
+	a.frames++
+	if len(a.payload) < WebSocketFrameMax {
+		room := WebSocketFrameMax - len(a.payload)
+		if len(frame.Payload) > room {
+			a.payload = append(a.payload, frame.Payload[:room]...)
+			a.cut = true
+		} else {
+			a.payload = append(a.payload, frame.Payload...)
+		}
+	}
+	a.cut = a.cut || frame.Cut
+	if !frame.Fin {
+		return WebSocketMessage{}, false
+	}
+	payload := append([]byte(nil), a.payload...)
+	compressed := a.compressed
+	cut := a.cut
+	if compressed && !cut {
+		if decoded, ok := decodeWebSocketDeflate(payload); ok {
+			payload = decoded
+		} else {
+			cut = true
+		}
+	}
+	m := WebSocketMessage{At: a.started, FromClient: a.fromClient, Opcode: a.opcode,
+		Payload: payload, FrameCount: a.frames, Compressed: compressed, Cut: cut}
+	a.active, a.payload, a.frames, a.compressed, a.cut = false, nil, 0, false, false
+	return m, true
+}
+
+func decodeWebSocketDeflate(payload []byte) ([]byte, bool) {
+	// RFC 7692 removes the DEFLATE tail from each message; add it back for
+	// Go's raw flate reader. Capture remains bounded even for hostile input.
+	data := append(append([]byte(nil), payload...), 0x00, 0x00, 0xff, 0xff)
+	r := flate.NewReader(bytes.NewReader(data))
+	defer r.Close()
+	decoded, err := io.ReadAll(io.LimitReader(r, WebSocketFrameMax+1))
+	if err != nil || len(decoded) > WebSocketFrameMax {
+		return nil, false
+	}
+	return decoded, true
+}
+
+func writeAll(dst io.Writer, b []byte) error {
+	for len(b) > 0 {
+		n, err := dst.Write(b)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		b = b[n:]
+	}
+	return nil
 }
 
 // blocked reports whether Superman never decrypts or records a phone's host.
@@ -702,6 +1309,18 @@ func hostOnly(hp string) string {
 		return h
 	}
 	return strings.Trim(hp, "[]")
+}
+
+func tlsInfo(state *tls.ConnectionState) *TLSInfo {
+	if state == nil {
+		return nil
+	}
+	return &TLSInfo{
+		Version:    tls.VersionName(state.Version),
+		Cipher:     tls.CipherSuiteName(state.CipherSuite),
+		ALPN:       state.NegotiatedProtocol,
+		ServerName: state.ServerName,
+	}
 }
 
 func bodyAllowed(method string, status int) bool {
@@ -786,37 +1405,170 @@ func (c *capture) cut() bool { return c.buf.Len() > BodyMax }
 
 type teeBody struct {
 	io.ReadCloser
-	c *capture
+	c          *capture
+	onRead     func([]byte) ([]byte, bool, error)
+	pending    []byte
+	pendingErr error
 }
 
 func (t *teeBody) Read(b []byte) (int, error) {
-	n, err := t.ReadCloser.Read(b)
-	if n > 0 {
-		t.c.Write(b[:n])
+	if len(t.pending) > 0 {
+		n := copy(b, t.pending)
+		t.pending = t.pending[n:]
+		return n, nil
 	}
-	return n, err
+	if t.pendingErr != nil {
+		err := t.pendingErr
+		t.pendingErr = nil
+		return 0, err
+	}
+	for {
+		n, err := t.ReadCloser.Read(b)
+		if n <= 0 {
+			return n, err
+		}
+		payload := bytes.Clone(b[:n])
+		forward := true
+		if t.onRead != nil {
+			var transformErr error
+			payload, forward, transformErr = t.onRead(payload)
+			if transformErr != nil {
+				return 0, transformErr
+			}
+		}
+		if !forward || len(payload) == 0 {
+			if err != nil {
+				return 0, err
+			}
+			continue
+		}
+		if t.c != nil {
+			t.c.Write(payload)
+		}
+		if len(payload) > len(b) {
+			t.pending = append(t.pending[:0], payload[len(b):]...)
+			t.pendingErr = err
+			payload = payload[:len(b)]
+		}
+		copy(b, payload)
+		if t.pendingErr != nil {
+			return len(payload), nil
+		}
+		return len(payload), err
+	}
 }
 
-func (p *Proxy) transport() http.RoundTripper {
+// materializeSmallRequestBody makes the common mitmproxy request-flow body
+// available to addons without turning large or unknown-length uploads into an
+// unbounded memory allocation. The original body is restored for forwarding.
+func materializeSmallRequestBody(req *http.Request) ([]byte, bool) {
+	if req == nil || req.Body == nil || req.Body == http.NoBody || req.ContentLength < 0 || req.ContentLength > BodyMax {
+		return nil, false
+	}
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		req.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), req.Body))
+		return nil, false
+	}
+	_ = req.Body.Close()
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	return bytes.Clone(body), true
+}
+
+// materializeSmallResponseBody lets the response hook edit normal bounded
+// responses before the first byte reaches the phone. Unknown-length and large
+// responses remain streaming and are observed after forwarding.
+func materializeSmallResponseBody(resp *http.Response) ([]byte, bool) {
+	if resp == nil || resp.Body == nil || resp.Body == http.NoBody || resp.ContentLength < 0 || resp.ContentLength > BodyMax {
+		return nil, false
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), resp.Body))
+		return nil, false
+	}
+	_ = resp.Body.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	return bytes.Clone(body), true
+}
+
+func (p *Proxy) transport(device string) http.RoundTripper {
 	if p.Transport != nil {
 		return p.Transport
 	}
-	p.once.Do(func() {
-		p.tr = &http.Transport{
-			Proxy:                  nil, // never through another proxy, nor back through this one
-			DialContext:            p.dial,
-			ForceAttemptHTTP2:      true,
-			MaxIdleConns:           100,
-			IdleConnTimeout:        90 * time.Second,
-			TLSHandshakeTimeout:    handshakeTimeout,
-			ResponseHeaderTimeout:  p.responseTimeout(),
-			MaxResponseHeaderBytes: headerMax,
-			// Pass the app's own Accept-Encoding on, and the body as the
-			// server sent it.
-			DisableCompression: true,
+	insecure := p.AllowInvalidTLS != nil && p.AllowInvalidTLS(device)
+	p.trMu.Lock()
+	defer p.trMu.Unlock()
+	if p.TLSClientConfig != nil {
+		cache := p.trSecureByDevice
+		if insecure {
+			cache = p.trInsecureByDevice
 		}
-	})
-	return p.tr
+		if cache == nil {
+			cache = map[string]http.RoundTripper{}
+			if insecure {
+				p.trInsecureByDevice = cache
+			} else {
+				p.trSecureByDevice = cache
+			}
+		}
+		if tr := cache[device]; tr != nil {
+			return tr
+		}
+		var cfg *tls.Config
+		if supplied := p.TLSClientConfig(device); supplied != nil {
+			cfg = supplied.Clone()
+		} else {
+			cfg = &tls.Config{}
+		}
+		if insecure {
+			cfg.InsecureSkipVerify = true // explicit local internal-test mode
+		}
+		tr := p.newHTTPTransport(cfg)
+		cache[device] = tr
+		return tr
+	}
+	if insecure && p.trInsecure != nil {
+		return p.trInsecure
+	}
+	if !insecure && p.trSecure != nil {
+		return p.trSecure
+	}
+	var cfg *tls.Config
+	if insecure {
+		cfg = &tls.Config{InsecureSkipVerify: true} // explicit local internal-test mode
+	}
+	tr := p.newHTTPTransport(cfg)
+	if insecure {
+		p.trInsecure = tr
+	} else {
+		p.trSecure = tr
+	}
+	return tr
+}
+
+func (p *Proxy) newHTTPTransport(tlsConfig *tls.Config) *http.Transport {
+	var upstream func(*http.Request) (*url.URL, error)
+	if p.UpstreamProxy != nil {
+		upstream = http.ProxyURL(p.UpstreamProxy)
+	}
+	tr := &http.Transport{
+		Proxy:                  upstream,
+		DialContext:            p.dial,
+		ForceAttemptHTTP2:      true,
+		MaxIdleConns:           100,
+		IdleConnTimeout:        90 * time.Second,
+		TLSHandshakeTimeout:    handshakeTimeout,
+		ResponseHeaderTimeout:  p.responseTimeout(),
+		MaxResponseHeaderBytes: headerMax,
+		// Pass the app's own Accept-Encoding on, and the body as the
+		// server sent it.
+		DisableCompression: true,
+	}
+	if tlsConfig != nil {
+		tr.TLSClientConfig = tlsConfig
+	}
+	return tr
 }
 
 // errRefusedAddr: the proxy does not connect there.
@@ -948,7 +1700,7 @@ func (p *Proxy) connect(c *idleConn, br *bufio.Reader, req *http.Request, cx con
 			}
 			return p.CA.Leaf(name)
 		},
-		NextProtos: []string{"http/1.1"},
+		NextProtos: []string{"h2", "http/1.1"},
 		MinVersion: tls.VersionTLS12,
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
@@ -979,11 +1731,17 @@ func (p *Proxy) connect(c *idleConn, br *bufio.Reader, req *http.Request, cx con
 		refused("the phone refused Superman's certificate (it is not trusted there, or the app pins its own); this host passes through without decryption for a while")
 		return
 	}
+	state := tc.ConnectionState()
+	cx.tls = &state
 	name := host
 	if sni != "" {
 		name = sni
 	}
 	upstream := net.JoinHostPort(name, port)
+	if state.NegotiatedProtocol == "h2" {
+		p.serveHTTP2(tc, cx, upstream)
+		return
+	}
 	lim := &headerLimit{r: tc, n: -1}
 	tbr := bufio.NewReader(lim)
 	served := 0
@@ -1009,13 +1767,150 @@ func (p *Proxy) connect(c *idleConn, br *bufio.Reader, req *http.Request, cx con
 			// ends, and the next ones to this address pass through
 			// untouched.
 			p.blockVia(host, h)
-			p.forward(tc, r, cx, upstream, true)
+			p.forward(tc, tbr, r, cx, upstream, true)
 			return
 		}
-		if !p.forward(tc, r, cx, upstream, true) {
+		if !p.forward(tc, tbr, r, cx, upstream, true) {
 			return
 		}
 	}
+}
+
+// serveHTTP2 owns a TLS connection after CONNECT negotiated h2. The HTTP/2
+// server translates each stream into the same bounded Request/Bodies record
+// used by the HTTP/1 path. This keeps the capture model protocol-neutral while
+// preserving HTTP/2 multiplexing on the phone side.
+func (p *Proxy) serveHTTP2(c net.Conn, cx conn, target string) {
+	server := &http2.Server{}
+	server.ServeConn(c, &http2.ServeConnOpts{Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		p.forwardHTTP2(w, req, cx, target)
+	})})
+}
+
+func (p *Proxy) forwardHTTP2(w http.ResponseWriter, req *http.Request, cx conn, target string) {
+	start := p.now()
+	gen := p.gen(cx.device)
+	keep := p.Record == nil || p.Record(cx.device)
+	if req.URL.Scheme == "" {
+		req.URL.Scheme = "https"
+	}
+	if req.URL.Host == "" {
+		req.URL.Host = target
+	}
+	req.RequestURI = ""
+	host := hostOnly(req.Host)
+	if host == "" {
+		host = req.URL.Hostname()
+	}
+	r := Request{Device: cx.device, Client: cx.client, Start: start, Method: req.Method,
+		Protocol: req.Proto, URL: displayURL(req, true), Host: host, Decrypted: true,
+		TLS: tlsInfo(cx.tls), Headers: headerList(req.Header)}
+	if err := p.emit(req.Context(), &Event{Kind: EventRequestHeaders, Request: &r, HTTPRequest: req}); err != nil {
+		r.End, r.Failed, r.Note = time.Now(), true, "plugin rejected request: "+shortErr(err)
+		p.keep(keep, gen, r, Bodies{})
+		http.Error(w, "Superman's traffic plugin rejected this request.", http.StatusForbidden)
+		return
+	}
+	r.Method, r.Host, r.URL, r.Headers = req.Method, hostOnly(req.Host), displayURL(req, true), headerList(req.Header)
+	requestBody, _ := materializeSmallRequestBody(req)
+	if err := p.emit(req.Context(), &Event{Kind: EventRequest, Request: &r, HTTPRequest: req, RequestBody: requestBody}); err != nil {
+		r.End, r.Failed, r.Note = time.Now(), true, "plugin rejected request: "+shortErr(err)
+		p.keep(keep, gen, r, Bodies{})
+		http.Error(w, "Superman's traffic plugin rejected this request.", http.StatusForbidden)
+		return
+	}
+	if p.blocked(cx.device, host) {
+		keep = false
+	}
+
+	removeHop(req.Header)
+	reqBody := &capture{}
+	if req.Body != nil && req.Body != http.NoBody {
+		if p.Plugins != nil {
+			req.ContentLength = -1
+			req.Header.Del("Content-Length")
+		}
+		req.Body = &teeBody{ReadCloser: req.Body, c: reqBody, onRead: func(payload []byte) ([]byte, bool, error) {
+			chunk := StreamChunk{At: time.Now(), FromClient: true, Payload: payload}
+			if err := p.emit(req.Context(), &Event{Kind: EventRequestBodyChunk, Request: &r, Chunk: &chunk}); err != nil {
+				return nil, false, err
+			}
+			return chunk.Payload, !chunk.Drop, nil
+		}}
+	}
+	ctx, cancel := context.WithCancel(req.Context())
+	defer cancel()
+	resp, err := p.transport(cx.device).RoundTrip(req.WithContext(ctx))
+	if err != nil {
+		r.End, r.Failed, r.Note = time.Now(), true, shortErr(err)
+		r.Sent = reqBody.n
+		_ = p.emit(req.Context(), &Event{Kind: EventError, Request: &r, HTTPRequest: req, Err: err})
+		http.Error(w, "Superman's proxy could not reach the server: "+shortErr(err), http.StatusBadGateway)
+		p.keep(keep, gen, r, Bodies{Request: reqBody.bytes(), RequestCut: reqBody.cut(), RequestType: req.Header.Get("Content-Type"), RequestEncoding: req.Header.Get("Content-Encoding")})
+		return
+	}
+	defer resp.Body.Close()
+	r.Status, r.ResponseHeaders = resp.StatusCode, headerList(resp.Header)
+	if err := p.emit(req.Context(), &Event{Kind: EventResponseHeaders, Request: &r, HTTPRequest: req, HTTPResponse: resp}); err != nil {
+		r.End, r.Failed, r.Note = time.Now(), true, "plugin rejected response: "+shortErr(err)
+		p.keep(keep, gen, r, Bodies{Request: reqBody.bytes(), RequestCut: reqBody.cut(), RequestType: req.Header.Get("Content-Type"), RequestEncoding: req.Header.Get("Content-Encoding")})
+		http.Error(w, "Superman's traffic plugin rejected this response.", http.StatusBadGateway)
+		return
+	}
+	responseHooked := false
+	if p.Plugins != nil {
+		if body, ok := materializeSmallResponseBody(resp); ok {
+			if err := p.emit(req.Context(), &Event{Kind: EventResponse, Request: &r, HTTPRequest: req, HTTPResponse: resp, RequestBody: reqBody.bytes(), ResponseBody: body}); err != nil {
+				r.End, r.Failed, r.Note = time.Now(), true, "plugin rejected response: "+shortErr(err)
+				p.keep(keep, gen, r, Bodies{Request: reqBody.bytes(), Response: body, RequestType: req.Header.Get("Content-Type"), ResponseType: resp.Header.Get("Content-Type")})
+				http.Error(w, "Superman's traffic plugin rejected this response.", http.StatusBadGateway)
+				return
+			}
+			responseHooked = true
+			r.Status, r.ResponseHeaders = resp.StatusCode, headerList(resp.Header)
+		}
+	}
+	r.ResponseHeaders = headerList(resp.Header)
+	if p.Plugins != nil {
+		resp.ContentLength = -1
+		resp.Header.Del("Content-Length")
+	}
+	for name, values := range resp.Header {
+		if strings.EqualFold(name, "Connection") || strings.EqualFold(name, "Transfer-Encoding") || strings.EqualFold(name, "Upgrade") {
+			continue
+		}
+		for _, value := range values {
+			w.Header().Add(name, value)
+		}
+	}
+	for name := range resp.Trailer {
+		w.Header().Add("Trailer", name)
+	}
+	w.WriteHeader(resp.StatusCode)
+	respBody := &capture{}
+	_, copyErr := io.Copy(w, &teeBody{ReadCloser: resp.Body, c: respBody, onRead: func(payload []byte) ([]byte, bool, error) {
+		chunk := StreamChunk{At: time.Now(), FromClient: false, Payload: payload}
+		if err := p.emit(req.Context(), &Event{Kind: EventResponseBodyChunk, Request: &r, Chunk: &chunk}); err != nil {
+			return nil, false, err
+		}
+		return chunk.Payload, !chunk.Drop, nil
+	}})
+	r.End, r.Sent, r.Received = time.Now(), reqBody.n, respBody.n
+	r.RequestTrailers, r.ResponseTrailers = headerList(req.Trailer), headerList(resp.Trailer)
+	for name, values := range resp.Trailer {
+		w.Header()[http.TrailerPrefix+name] = append([]string(nil), values...)
+	}
+	if copyErr != nil {
+		r.Failed, r.Note = true, "the connection to the phone broke: "+shortErr(copyErr)
+	}
+	p.keep(keep, gen, r, Bodies{
+		Request: reqBody.bytes(), RequestCut: reqBody.cut(), RequestType: req.Header.Get("Content-Type"), RequestEncoding: req.Header.Get("Content-Encoding"),
+		Response: respBody.bytes(), ResponseCut: respBody.cut(), ResponseType: resp.Header.Get("Content-Type"), ResponseEncoding: resp.Header.Get("Content-Encoding"),
+	})
+	if !responseHooked {
+		_ = p.emit(req.Context(), &Event{Kind: EventResponse, Request: &r, HTTPRequest: req, HTTPResponse: resp, RequestBody: reqBody.bytes(), ResponseBody: respBody.bytes()})
+	}
+	_ = p.emit(req.Context(), &Event{Kind: EventFlowEnd, Request: &r})
 }
 
 var (

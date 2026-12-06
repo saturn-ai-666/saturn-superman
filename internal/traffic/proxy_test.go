@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -13,11 +14,15 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/net/http2"
 )
 
 // testProxy is a proxy on 127.0.0.1 that takes the test's own connections
@@ -176,6 +181,112 @@ func TestProxyDecryptsHTTPS(t *testing.T) {
 	}
 }
 
+func TestProxyEmitsAddonRequestAndBodyHooks(t *testing.T) {
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write(append([]byte("reply:"), body...))
+	}))
+	defer upstream.Close()
+	tp := newTestProxy(t, upstream)
+	var mu sync.Mutex
+	var kinds []EventKind
+	tp.Proxy.Plugins = NewPluginRegistry()
+	if err := tp.Proxy.Plugins.Add("hooks", PluginFunc(func(_ context.Context, e *Event) error {
+		mu.Lock()
+		kinds = append(kinds, e.Kind)
+		mu.Unlock()
+		return nil
+	})); err != nil {
+		t.Fatal(err)
+	}
+	c := tp.phone(tp.ca.Pool(), "")
+	resp, err := c.Post("https://api.example.test/hooks", "text/plain", strings.NewReader("payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	waitFor(t, "addon hooks", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(kinds) < 7 {
+			return false
+		}
+		for _, want := range []EventKind{EventRequestHeaders, EventRequest, EventRequestBodyChunk, EventResponseHeaders, EventResponseBodyChunk, EventResponse, EventFlowEnd} {
+			if !slices.Contains(kinds, want) {
+				return false
+			}
+		}
+		return true
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	want := []EventKind{EventRequestHeaders, EventRequest, EventRequestBodyChunk, EventResponseHeaders, EventResponseBodyChunk, EventResponse, EventFlowEnd}
+	for _, kind := range want {
+		found := false
+		for _, got := range kinds {
+			if got == kind {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("addon hook %q missing from %v", kind, kinds)
+		}
+	}
+}
+
+func TestProxyAcceptsHTTP2AfterCONNECT(t *testing.T) {
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		io.WriteString(w, "h2-ok")
+	}))
+	defer upstream.Close()
+	tp := newTestProxy(t, nil)
+	tp.Proxy.Dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, upstream.Listener.Addr().String())
+	}
+	tp.Proxy.AllowInvalidTLS = func(string) bool { return true }
+
+	raw, err := net.Dial("tcp", tp.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := io.WriteString(raw, "CONNECT api.example.test:443 HTTP/1.1\r\nHost: api.example.test:443\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	proxyResp, err := http.ReadResponse(bufio.NewReader(raw), &http.Request{Method: http.MethodConnect})
+	if err != nil || proxyResp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT response: %v %v", proxyResp, err)
+	}
+	tlsConn := tls.Client(raw, &tls.Config{RootCAs: tp.ca.Pool(), ServerName: "api.example.test", NextProtos: []string{"h2"}})
+	if err := tlsConn.Handshake(); err != nil {
+		t.Fatal(err)
+	}
+	if tlsConn.ConnectionState().NegotiatedProtocol != "h2" {
+		t.Fatalf("negotiated protocol %q", tlsConn.ConnectionState().NegotiatedProtocol)
+	}
+	h2Transport := &http2.Transport{DialTLSContext: func(context.Context, string, string, *tls.Config) (net.Conn, error) {
+		return tlsConn, nil
+	}}
+	resp, err := (&http.Client{Transport: h2Transport}).Get("https://api.example.test/hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(body) != "h2-ok" {
+		t.Fatalf("body %q", body)
+	}
+	waitFor(t, "the HTTP/2 request", func() bool {
+		rs := tp.store.Requests(Query{Device: "pixel"})
+		return len(rs) == 1 && rs[0].Protocol == "HTTP/2.0" && rs[0].Status == http.StatusOK
+	})
+}
+
 func TestProxyPlainHTTP(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Proxy-Connection") != "" {
@@ -211,6 +322,140 @@ func TestProxyPlainHTTP(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if n := len(tp.store.Requests(Query{Device: "pixel"})); n != 1 {
 		t.Fatalf("%d requests kept while quiet", n)
+	}
+}
+
+func TestProxyWebSocketCapturesFrames(t *testing.T) {
+	upLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upLn.Close()
+	serverDone := make(chan error, 1)
+	go func() {
+		c, err := upLn.Accept()
+		if err != nil {
+			serverDone <- err
+			return
+		}
+		defer c.Close()
+		br := bufio.NewReader(c)
+		req, err := http.ReadRequest(br)
+		if err != nil {
+			serverDone <- err
+			return
+		}
+		if !websocketRequest(req) {
+			serverDone <- errors.New("upstream did not receive a websocket upgrade")
+			return
+		}
+		if _, err := io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"); err != nil {
+			serverDone <- err
+			return
+		}
+		_, frame, err := readWebSocketFrame(br, true)
+		if err != nil {
+			serverDone <- err
+			return
+		}
+		if string(frame.Payload) != "HELLO" {
+			serverDone <- errors.New("upstream received the wrong websocket payload")
+			return
+		}
+		if _, err := c.Write([]byte{0x81, 5, 'w', 'o', 'r', 'l', 'd'}); err != nil {
+			serverDone <- err
+			return
+		}
+		serverDone <- nil
+	}()
+
+	tp := newTestProxy(t, nil)
+	tp.Proxy.Dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, upLn.Addr().String())
+	}
+	tp.Proxy.Plugins = NewPluginRegistry()
+	if err := tp.Proxy.Plugins.Add("rewrite-ws", PluginFunc(func(_ context.Context, e *Event) error {
+		if e.Kind == EventWebSocketFrame && e.Frame != nil && e.Frame.FromClient {
+			e.Frame.Payload = []byte("HELLO")
+		}
+		return nil
+	})); err != nil {
+		t.Fatal(err)
+	}
+	phoneConn, err := net.Dial("tcp", tp.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer phoneConn.Close()
+	if _, err := io.WriteString(phoneConn,
+		"GET http://ws.example.test/socket HTTP/1.1\r\n"+
+			"Host: ws.example.test\r\n"+
+			"Connection: Upgrade\r\n"+
+			"Upgrade: websocket\r\n"+
+			"Sec-WebSocket-Version: 13\r\n"+
+			"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(phoneConn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("status %s", resp.Status)
+	}
+	if err := writeMaskedWebSocketText(phoneConn, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	_, frame, err := readWebSocketFrame(br, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(frame.Payload) != "world" || frame.FromClient {
+		t.Fatalf("server frame %+v", frame)
+	}
+	if err := <-serverDone; err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		rs := tp.store.Requests(Query{Device: "pixel"})
+		if len(rs) == 1 && rs[0].WebSocket && len(rs[0].Frames) == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("websocket rows: %+v", rs)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	r := tp.store.Requests(Query{Device: "pixel"})[0]
+	if r.Status != http.StatusSwitchingProtocols || !r.Frames[0].FromClient || string(r.Frames[0].Payload) != "HELLO" || r.Frames[1].FromClient || string(r.Frames[1].Payload) != "world" {
+		t.Fatalf("captured websocket request %+v", r)
+	}
+}
+
+func writeMaskedWebSocketText(w io.Writer, text string) error {
+	payload := []byte(text)
+	mask := [4]byte{1, 2, 3, 4}
+	frame := []byte{0x81, 0x80 | byte(len(payload))}
+	frame = append(frame, mask[:]...)
+	for i, b := range payload {
+		frame = append(frame, b^mask[i%4])
+	}
+	return writeAll(w, frame)
+}
+
+func TestWebSocketMessageAssemblerReassemblesContinuation(t *testing.T) {
+	a := websocketMessageAssembler{}
+	first := WebSocketFrame{At: time.Now(), FromClient: true, Opcode: 1, Payload: []byte("hel")}
+	if _, ok := a.add(first); ok {
+		t.Fatal("fragment start completed a message")
+	}
+	last := WebSocketFrame{At: first.At.Add(time.Millisecond), FromClient: true, Opcode: 0, Fin: true, Payload: []byte("lo")}
+	m, ok := a.add(last)
+	if !ok || m.Opcode != 1 || m.FrameCount != 2 || string(m.Payload) != "hello" || m.Cut {
+		t.Fatalf("message %+v, ok %v", m, ok)
 	}
 }
 
@@ -250,6 +495,72 @@ func TestProxyPassesPinnedHostsThrough(t *testing.T) {
 	}
 	if got := tp.Pinned(); len(got) != 1 || got[0] != "example.com" {
 		t.Errorf("pinned %v", got)
+	}
+}
+
+func TestProxyUsesConfiguredUpstreamProxy(t *testing.T) {
+	var seen atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen.Store(true)
+		if r.URL.String() != "http://example.test/path?q=1" {
+			t.Errorf("upstream proxy received URL %q", r.URL.String())
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+	proxyURL, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tp := newTestProxy(t, nil)
+	tp.Proxy.UpstreamProxy = proxyURL
+	resp, err := tp.phone(nil, "").Get("http://example.test/path?q=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent || !seen.Load() {
+		t.Fatalf("upstream proxy was not used: status=%d seen=%v", resp.StatusCode, seen.Load())
+	}
+}
+
+func TestProxyPluginCanRewriteStreamingBodyChunk(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if string(body) != "patched-request" {
+			t.Errorf("upstream body %q", body)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer upstream.Close()
+	tp := newTestProxy(t, nil)
+	tp.Proxy.Transport = &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, upstream.Listener.Addr().String())
+	}, DisableCompression: true}
+	tp.Proxy.Plugins = NewPluginRegistry()
+	if err := tp.Proxy.Plugins.Add("rewrite-chunk", PluginFunc(func(_ context.Context, event *Event) error {
+		if event.Kind == EventRequestBodyChunk && event.Chunk != nil {
+			event.Chunk.Payload = []byte("patched-request")
+		}
+		if event.Kind == EventResponseBodyChunk && event.Chunk != nil {
+			event.Chunk.Payload = []byte("patched-response")
+		}
+		return nil
+	})); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := tp.phone(nil, "").Post("http://api.example.test/chunk", "text/plain", strings.NewReader("original-request"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, readErr := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if readErr != nil || string(body) != "patched-response" {
+		t.Fatalf("response body %q, err=%v", body, readErr)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
 	}
 }
 

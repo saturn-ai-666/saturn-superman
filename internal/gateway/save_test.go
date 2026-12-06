@@ -398,6 +398,25 @@ func TestReleaseExportWithoutRecording(t *testing.T) {
 	}
 }
 
+func TestReleaseAutomaticallyExportsHTML(t *testing.T) {
+	ctx := context.Background()
+	g, _ := newTestGateway(t, func(o *Options) { o.DataDir = t.TempDir(); o.NoScreenshots = false })
+	s, _ := connect(t, g, "Check settings")
+	mustStatus(t, s.Act(ctx, Call{}, Action{Tool: "key", Key: "home"}), StatusSettled)
+
+	res := s.Release(ctx, ReleaseRequest{Summary: "Checked."})
+	mustStatus(t, res, StatusSettled)
+	page, task := readExport(t, res)
+	for _, want := range []string{"data:image/jpeg;base64,", "Step evidence", "Tool arguments:", "Screen text:", "Finished: done"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("automatic report lacks %q", want)
+		}
+	}
+	if task.Summary != "Checked." || len(res.Saved) != 2 {
+		t.Fatalf("automatic report: saved=%+v task=%+v", res.Saved, task)
+	}
+}
+
 // A finance app the person allowed for the task is never saved: Superman
 // keeps no picture of it.
 func TestObserveSaveAllowedFinanceApp(t *testing.T) {

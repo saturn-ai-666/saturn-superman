@@ -582,9 +582,9 @@ func TestLandscapeAndSideNavBar(t *testing.T) {
 const sampleTree = `{"display":{"id":0,"width":1080,"height":1920,"density_dpi":420,"rotation":0},"locked":false,"secure_locked":false,
 "windows":[{"id":44,"type":"system","layer":3,"title":"Navigation bar","bounds":[0,1794,1080,1920],"root_ms":0,"walk_ms":0,"nodes":0},
 {"id":41,"type":"application","layer":1,"title":"Superman Companion","bounds":[0,0,1080,1920],"active":true,"focused":true,
-"package":"app.pinky.companion","app":"Superman Companion","root":{"class":"android.widget.FrameLayout","bounds":[0,0,1080,1920],"node":101,
-"children":[{"class":"android.widget.EditText","text":"你好 🎉","hint":"Text input","id":"app.pinky.companion:id/debug_input","bounds":[63,1252,1017,1340],"drawing_order":1,"clickable":true,"long_clickable":true,"editable":true,"focusable":true,"node":4242},
-{"class":"android.widget.EditText","hint":"Password field","id":"app.pinky.companion:id/debug_password","bounds":[63,1465,1017,1552],"drawing_order":2,"editable":true,"focusable":true,"password":true,"node":4243}]},
+"package":"app.superman.companion","app":"Superman Companion","root":{"class":"android.widget.FrameLayout","bounds":[0,0,1080,1920],"node":101,
+"children":[{"class":"android.widget.EditText","text":"你好 🎉","hint":"Text input","id":"app.superman.companion:id/debug_input","bounds":[63,1252,1017,1340],"drawing_order":1,"clickable":true,"long_clickable":true,"editable":true,"focusable":true,"node":4242},
+{"class":"android.widget.EditText","hint":"Password field","id":"app.superman.companion:id/debug_password","bounds":[63,1465,1017,1552],"drawing_order":2,"editable":true,"focusable":true,"password":true,"node":4243}]},
 "root_ms":12,"walk_ms":3,"nodes":3}],"windows_ms":1,"nodes":3,"time":1793985948420,"took_ms":20}`
 
 func TestDecodeWireTree(t *testing.T) {
@@ -597,7 +597,7 @@ func TestDecodeWireTree(t *testing.T) {
 	}
 	got := lines(tr.Screen(ScreenOptions{}))
 	want := []string{
-		"screen 1080x1920 · app: Superman Companion (app.pinky.companion) · portrait · keyboard hidden",
+		"screen 1080x1920 · app: Superman Companion (app.superman.companion) · portrait · keyboard hidden",
 		`[1] input "` + "你好 \U0001f389" + `" @540,1296`,
 		`[2] input "Password field" @540,1508 password`,
 	}

@@ -44,3 +44,9 @@ android/standalone/local.properties
 /.claude/
 .idea/
 .vscode/
+
+# Local validation and test-report output
+/artifacts/
+/cmd/superman/artifacts/
+/.gocache-validation2/
+/superman-log-inspect.db

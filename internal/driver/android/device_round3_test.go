@@ -258,7 +258,7 @@ func TestDeviceCompanionInstall(t *testing.T) {
 		t.Errorf("state after: %s, %v", st, err)
 	}
 	got := read()
-	if !strings.Contains(got, "app.pinky.companion/") {
+	if !strings.Contains(got, "app.superman.companion/") {
 		t.Errorf("setting after install: %q", got)
 	}
 	for _, e := range strings.Split(kept, ":") {
@@ -269,7 +269,7 @@ func TestDeviceCompanionInstall(t *testing.T) {
 	// The driver's reads leave a service the person turned on alone.
 	observe(t, ctx, d)
 	d.closeCompanion()
-	if got := read(); !strings.Contains(got, "app.pinky.companion/") {
+	if got := read(); !strings.Contains(got, "app.superman.companion/") {
 		t.Errorf("the driver turned the service off: %q", got)
 	}
 }

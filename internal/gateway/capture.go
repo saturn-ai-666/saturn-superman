@@ -2,11 +2,13 @@ package gateway
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"sync"
@@ -25,12 +27,12 @@ import (
 //   - The setup port (TrafficPort+1), whenever the switch is on: it hands
 //     out the certificate and a PAC file naming the proxy port, and
 //     proxies nothing.
-//   - The proxy port (TrafficPort), only while the phone runs a task.
-//     Outside tasks nothing listens there, so a phone set to the PAC file
-//     connects directly.
+//   - The proxy port (TrafficPort), while a phone has a task or the owner has
+//     enabled its local monitor. The monitor keeps the desktop panel useful
+//     when the person operates the phone by hand.
 //
-// What it sees stays in memory (traffic.Store) and is dropped when the
-// task ends. Hosts on the blocklist (traffic.BlockedHosts and the
+// What it sees stays in memory (traffic.Store) and is dropped when the task
+// ends unless the local monitor is on. Hosts on the blocklist (traffic.BlockedHosts and the
 // person's own, SetTrafficBlocklist) pass through undecrypted.
 //
 // The phone reaches it in one of two ways:
@@ -80,27 +82,33 @@ const (
 // captureState is the gateway's capture. Its lock is taken after g.mu,
 // never before.
 type captureState struct {
-	store *traffic.Store
-	kick  chan struct{}
+	store          *traffic.Store
+	streams        *traffic.StreamStore
+	plugins        *traffic.PluginRegistry
+	events         *traffic.EventHub
+	managedPlugins []*traffic.ProcessPlugin
+	kick           chan struct{}
 	// syncMu makes sync passes take turns.
 	syncMu sync.Mutex
 
-	mu      sync.Mutex
-	ca      *traffic.CA
-	proxy   *traffic.Proxy
-	caErr   error
-	clients map[netip.Addr]string // the switched-on phones' addresses, to their ids: for the setup files
-	tasks   map[netip.Addr]string // those of the phones whose task runs: for the proxy
-	routed  string                // the phone that reaches the proxy over adb reverse, at 127.0.0.1
-	listen  map[string][]string   // by phone: the proxy's addresses it uses during tasks
-	setupAt map[string][]string   // by phone: the setup listeners' addresses
-	problem map[string]string     // by phone: why nothing listens for it
-	failAt  map[string]string     // by phone: the address it could not listen at, for TrafficListenFailed
-	hidden  map[string]int        // by phone: requests left out while the person held it
-	blocked map[string][]string   // by phone: the hosts the person blocked
-	routes  map[string]liveRoute  // routes made in this run
-	pending []history.TrafficRoute
-	addrs   map[string]addrSeen
+	mu          sync.Mutex
+	ca          *traffic.CA
+	proxy       *traffic.Proxy
+	http3       *traffic.HTTP3Proxy
+	transparent traffic.TransparentAdapter
+	caErr       error
+	clients     map[netip.Addr]string // the switched-on phones' addresses, to their ids: for the setup files
+	tasks       map[netip.Addr]string // those of the phones whose task runs: for the proxy
+	routed      string                // the phone that reaches the proxy over adb reverse, at 127.0.0.1
+	listen      map[string][]string   // by phone: the proxy's addresses it uses during tasks
+	setupAt     map[string][]string   // by phone: the setup listeners' addresses
+	problem     map[string]string     // by phone: why nothing listens for it
+	failAt      map[string]string     // by phone: the address it could not listen at, for TrafficListenFailed
+	hidden      map[string]int        // by phone: requests left out while the person held it
+	blocked     map[string][]string   // by phone: the hosts the person blocked
+	routes      map[string]liveRoute  // routes made in this run
+	pending     []history.TrafficRoute
+	addrs       map[string]addrSeen
 }
 
 type liveRoute struct {
@@ -118,6 +126,10 @@ const addrFresh = 30 * time.Second
 
 func (g *Gateway) initCapture() {
 	g.cap.store = traffic.NewStore(0, 0)
+	g.cap.streams = traffic.NewStreamStore(0, 0)
+	g.cap.plugins = traffic.NewPluginRegistry()
+	g.cap.events = traffic.NewEventHub()
+	g.cap.managedPlugins = nil
 	g.cap.kick = make(chan struct{}, 1)
 	g.cap.clients = map[netip.Addr]string{}
 	g.cap.tasks = map[netip.Addr]string{}
@@ -158,6 +170,13 @@ func (g *Gateway) trafficSetupPort() int {
 	return g.trafficPort() + 1
 }
 
+func (g *Gateway) trafficHTTP3Port() int {
+	if g.opt.TrafficHTTP3Port > 0 {
+		return g.opt.TrafficHTTP3Port
+	}
+	return g.trafficPort()
+}
+
 // captureSoon asks the capture loop to look again now.
 func (g *Gateway) captureSoon() {
 	select {
@@ -191,8 +210,15 @@ func (g *Gateway) proxyLocked() (*traffic.Proxy, error) {
 	c := &g.cap
 	if c.proxy != nil && g.opt.TrafficCA == nil && c.ca.NeedsRenewal(time.Now()) {
 		g.log.Info("traffic: renewing the certificate authority", "expires", c.ca.Expires())
+		if c.transparent != nil {
+			_ = c.transparent.Close()
+			c.transparent = nil
+		}
 		c.proxy.Close()
-		c.proxy, c.ca = nil, nil
+		if c.http3 != nil {
+			_ = c.http3.Close()
+		}
+		c.proxy, c.http3, c.ca = nil, nil, nil
 	}
 	if c.proxy != nil {
 		return c.proxy, nil
@@ -213,8 +239,11 @@ func (g *Gateway) proxyLocked() (*traffic.Proxy, error) {
 		}
 		c.ca, c.caErr = ca, nil
 	}
-	c.proxy = &traffic.Proxy{CA: c.ca, Store: c.store, Client: g.trafficClient, Record: g.recordTraffic, Now: stamp,
-		Blocked: g.trafficBlocked, Transport: g.opt.TrafficTransport, Dial: g.opt.TrafficDial, Log: g.log}
+	c.proxy = &traffic.Proxy{CA: c.ca, Store: c.store, Plugins: c.plugins, Events: c.events, Client: g.trafficClient, Record: g.recordTraffic, Now: stamp,
+		Blocked: g.trafficBlocked, AllowInvalidTLS: g.TrafficAllowInvalidTLS,
+		TLSClientConfig: g.opt.TrafficTLSClientConfig,
+		UpstreamProxy:   g.opt.TrafficUpstreamProxy,
+		Transport:       g.opt.TrafficTransport, Dial: g.opt.TrafficDial, Log: g.log}
 	return c.proxy, nil
 }
 
@@ -227,9 +256,9 @@ func (g *Gateway) trafficBlocked(id, host string) bool {
 	return traffic.Blocked(host, extra)
 }
 
-// trafficClient is the proxy's Client: the phone at addr. The setup
-// files go to any phone whose switch is on; the proxy takes only a phone
-// whose task runs, and at 127.0.0.1 the one routed over its cable.
+// trafficClient is the proxy's Client: setup files go to any phone whose
+// switch is on; the proxy takes a task or monitored phone, and at 127.0.0.1
+// it is the one routed over its cable.
 func (g *Gateway) trafficClient(addr netip.Addr, setup bool) (string, bool) {
 	g.cap.mu.Lock()
 	defer g.cap.mu.Unlock()
@@ -246,13 +275,14 @@ func (g *Gateway) trafficClient(addr netip.Addr, setup bool) (string, bool) {
 	return "", false
 }
 
-// recordTraffic is the proxy's Record: a phone's requests are kept while
-// its task runs, and not while the person holds it.
+// recordTraffic is the proxy's Record: a task or locally monitored phone's
+// requests are kept. During an agent handoff, requests made while the person
+// holds the phone remain excluded.
 func (g *Gateway) recordTraffic(id string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	d := g.devices[id]
-	if d == nil || d.lease == nil || d.lease.ended || !g.trafficOn[id] {
+	if d == nil || !g.trafficOn[id] || (d.lease == nil && !g.trafficMonitor[id]) {
 		return false
 	}
 	if d.quietWhy != 0 {
@@ -266,6 +296,12 @@ func (g *Gateway) recordTraffic(id string) bool {
 
 // dropTraffic forgets what was captured of a phone. Callers may hold g.mu.
 func (g *Gateway) dropTraffic(id string) {
+	// Keep the bounded in-memory capture for the local monitor. SetTraffic
+	// false removes trafficOn before calling this function, and task teardown
+	// clears it when no monitor is active.
+	if g.trafficOn[id] && g.trafficMonitor[id] {
+		return
+	}
 	g.cap.store.Drop(id)
 	g.cap.mu.Lock()
 	delete(g.cap.hidden, id)
@@ -276,13 +312,13 @@ func (g *Gateway) dropTraffic(id string) {
 type captureWant struct {
 	id       string
 	provider driver.Provider
-	running  bool // its task runs: the proxy listens for it
+	running  bool // a task or the local monitor: the proxy listens for it
 	route    bool // through its cable, by the person's switch
 }
 
 // syncCapture opens and closes the proxy's listeners and the Android
-// routes for what runs now: the setup listener for every phone whose
-// switch is on, the proxy for those whose task runs.
+// routes for what runs now: the setup listener for every switched-on phone,
+// and the proxy for phones with a task or local monitor.
 func (g *Gateway) syncCapture(ctx context.Context) {
 	g.cap.syncMu.Lock()
 	defer g.cap.syncMu.Unlock()
@@ -293,7 +329,7 @@ func (g *Gateway) syncCapture(ctx context.Context) {
 			if !g.trafficOn[id] || d.dev == nil {
 				continue
 			}
-			running := d.lease != nil && !d.lease.ended
+			running := d.lease != nil && !d.lease.ended || g.trafficMonitor[id]
 			want = append(want, captureWant{id: id, provider: d.provider, running: running, route: running && g.trafficRoute[id]})
 		}
 	}
@@ -326,9 +362,18 @@ func (g *Gateway) syncCapture(ctx context.Context) {
 
 	if len(want) == 0 {
 		g.cap.mu.Lock()
+		if t := g.cap.transparent; t != nil {
+			_ = t.Close()
+			g.cap.transparent = nil
+		}
+		g.cap.streams = traffic.NewStreamStore(0, 0)
 		if p := g.cap.proxy; p != nil {
 			p.Close()
 		}
+		if h3 := g.cap.http3; h3 != nil {
+			_ = h3.Close()
+		}
+		g.cap.http3 = nil
 		clear(g.cap.clients)
 		clear(g.cap.tasks)
 		clear(g.cap.listen)
@@ -352,6 +397,28 @@ func (g *Gateway) syncCapture(ctx context.Context) {
 		g.cap.mu.Unlock()
 		return
 	}
+	// HTTP/3 uses UDP and is independent of the explicit HTTP proxy's TCP
+	// listener. It is available to a transparent/TUN route; phones that only
+	// use the Wi-Fi HTTP proxy continue to use the HTTP/1.1/2 path.
+	g.cap.mu.Lock()
+	if g.cap.http3 == nil {
+		g.cap.http3 = &traffic.HTTP3Proxy{CA: g.cap.ca, Store: g.cap.store, Plugins: g.cap.plugins, Events: g.cap.events, Client: func(addr netip.Addr) (string, bool) {
+			return g.trafficClient(addr, false)
+		},
+			Record: g.recordTraffic, AllowInvalidTLS: g.TrafficAllowInvalidTLS,
+			TLSClientConfig: func(device, host string) *tls.Config {
+				if g.opt.TrafficTLSClientConfig == nil {
+					return nil
+				}
+				return g.opt.TrafficTLSClientConfig(device)
+			}}
+		if _, h3err := g.cap.http3.ListenAndServe(net.JoinHostPort("0.0.0.0", strconv.Itoa(g.trafficHTTP3Port()))); h3err != nil {
+			g.log.Warn("traffic: HTTP/3 listen", "err", h3err)
+			_ = g.cap.http3.Close()
+			g.cap.http3 = nil
+		}
+	}
+	g.cap.mu.Unlock()
 
 	locals, err := g.localPrefixes()
 	if err != nil {
@@ -365,6 +432,9 @@ func (g *Gateway) syncCapture(ctx context.Context) {
 	problem := map[string]string{}
 	failAt := map[string]string{}
 	keep := map[string]bool{}
+	if at := g.syncTransparent(ctx, want, locals, peers, p); at != "" {
+		keep[at] = true
+	}
 	for _, w := range want {
 		for _, a := range g.phoneAddrs(ctx, w) {
 			ip, ok := listenAddr(a, locals, peers)
@@ -417,6 +487,114 @@ func (g *Gateway) syncCapture(ctx context.Context) {
 	g.cap.mu.Lock()
 	g.cap.clients, g.cap.tasks, g.cap.listen, g.cap.setupAt, g.cap.problem, g.cap.failAt = clients, tasks, listen, setupAt, problem, failAt
 	g.cap.mu.Unlock()
+}
+
+// syncTransparent enables the privileged Windows packet adapter only when
+// explicitly requested. The normal Wi-Fi proxy remains independent, so a
+// missing elevation/driver never prevents ordinary HTTP capture.
+func (g *Gateway) syncTransparent(ctx context.Context, want []captureWant, locals []netip.Prefix, peers map[netip.Addr]bool, p *traffic.Proxy) string {
+	wanted := slices.ContainsFunc(want, func(w captureWant) bool { return w.running })
+	g.cap.mu.Lock()
+	existing := g.cap.transparent
+	g.cap.mu.Unlock()
+	if !g.opt.TrafficTransparent || !wanted {
+		if existing != nil {
+			_ = existing.Close()
+			g.cap.mu.Lock()
+			if g.cap.transparent == existing {
+				g.cap.transparent = nil
+			}
+			g.cap.mu.Unlock()
+		}
+		return ""
+	}
+	if existing != nil {
+		tcp, _, _ := existing.ListenerAddresses()
+		return tcp
+	}
+
+	devices := map[netip.Addr]string{}
+	var selected netip.Addr
+	for _, w := range want {
+		if !w.running {
+			continue
+		}
+		for _, phone := range g.phoneAddrs(ctx, w) {
+			phone = phone.Unmap()
+			devices[phone] = w.id
+			if !selected.IsValid() {
+				if at, ok := listenAddr(phone, locals, peers); ok {
+					selected = at
+				}
+			}
+		}
+	}
+	if g.opt.TrafficTransparentIP.IsValid() {
+		selected = g.opt.TrafficTransparentIP.Unmap()
+	}
+	if !selected.IsValid() || selected.IsLoopback() || selected.IsUnspecified() {
+		g.log.Warn("traffic: transparent adapter has no usable local interface address")
+		return ""
+	}
+	deviceFor := func(addr netip.Addr) (string, bool) {
+		id, ok := devices[addr.Unmap()]
+		return id, ok
+	}
+	g.cap.mu.Lock()
+	ca, store, plugins, events := g.cap.ca, g.cap.store, g.cap.plugins, g.cap.events
+	streamStore := g.cap.streams
+	if streamStore == nil {
+		streamStore = traffic.NewStreamStore(512, 16<<20)
+		g.cap.streams = streamStore
+	}
+	g.cap.mu.Unlock()
+	stream := &traffic.StreamProxy{Store: streamStore, Plugins: plugins, Events: events}
+	h3 := &traffic.HTTP3Proxy{CA: ca, Store: store, Plugins: plugins, Events: events, Record: g.recordTraffic,
+		TLSClientConfig: func(device, _ string) *tls.Config {
+			if g.opt.TrafficTLSClientConfig == nil {
+				return nil
+			}
+			return g.opt.TrafficTLSClientConfig(device)
+		}}
+	transparentOptions := traffic.WinDivertTransparentOptions{
+		LocalIP: selected, Device: deviceFor, TCP: p, UDP: stream, HTTP3: h3,
+		Filter: g.opt.TrafficTransparentFilter,
+	}
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+		tcpPort := g.opt.TrafficTransparentTCPPort
+		if tcpPort <= 0 {
+			tcpPort = g.trafficPort() + 2
+		}
+		udpPort := g.opt.TrafficTransparentUDPPort
+		if udpPort <= 0 {
+			udpPort = g.trafficPort() + 3
+		}
+		h3Port := g.opt.TrafficTransparentHTTP3Port
+		if h3Port <= 0 {
+			h3Port = g.trafficHTTP3Port() + 4
+		}
+		transparentOptions.TCPAddress = net.JoinHostPort(selected.String(), strconv.Itoa(tcpPort))
+		transparentOptions.UDPAddress = net.JoinHostPort(selected.String(), strconv.Itoa(udpPort))
+		transparentOptions.HTTP3Address = net.JoinHostPort(selected.String(), strconv.Itoa(h3Port))
+	}
+	adapter, err := traffic.StartTransparent(transparentOptions)
+	if err != nil {
+		g.log.Warn("traffic: transparent adapter", "err", err)
+		return ""
+	}
+	g.cap.mu.Lock()
+	if g.cap.transparent == nil {
+		g.cap.transparent = adapter
+		g.cap.mu.Unlock()
+		tcp, udp, h3 := adapter.ListenerAddresses()
+		g.log.Info("traffic: transparent listeners", "tcp", tcp, "udp", udp, "http3", h3)
+		return tcp
+	}
+	other := g.cap.transparent
+	g.cap.mu.Unlock()
+	_ = adapter.Close()
+	tcp, _, _ := other.ListenerAddresses()
+	return tcp
 }
 
 // phoneAddrs returns a phone's addresses, read again when they are old.
@@ -602,6 +780,21 @@ func (g *Gateway) stopCapture() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	g.syncCapture(ctx)
+	g.cap.mu.Lock()
+	managed := append([]*traffic.ProcessPlugin(nil), g.cap.managedPlugins...)
+	g.cap.managedPlugins = nil
+	plugins := g.cap.plugins
+	g.cap.mu.Unlock()
+	if plugins != nil {
+		if err := plugins.Done(ctx); err != nil {
+			g.log.Warn("traffic: plugin done", "err", err)
+		}
+	}
+	for _, plugin := range managed {
+		if err := plugin.Close(); err != nil {
+			g.log.Warn("traffic: close process plugin", "err", err)
+		}
+	}
 }
 
 // localPrefixes returns this computer's addresses with their networks.
@@ -695,8 +888,8 @@ func listenAddr(a netip.Addr, locals []netip.Prefix, peers map[netip.Addr]bool) 
 type TrafficSetup struct {
 	// PACURL is the proxy auto-config file the phone's Wi-Fi proxy is set
 	// to (Automatic): "http://192.168.1.5:9278/proxy.pac". It sends the
-	// phone to the proxy during tasks and directly otherwise. Empty while
-	// Superman knows no address for the phone.
+	// phone to the proxy while the task or local monitor is active and
+	// directly otherwise. Empty while Superman knows no address for the phone.
 	PACURL string
 	// CertURL is where the phone's browser downloads the certificate.
 	CertURL string
@@ -716,6 +909,11 @@ type TrafficSetup struct {
 	// Blocklist is the hosts the person blocked for the phone, on top of
 	// traffic.BlockedHosts.
 	Blocklist []string
+	// AllowInvalidTLS is an explicit local-only test setting. When true,
+	// Superman accepts an upstream certificate whose hostname does not match
+	// the address used by the app, so the request can still be inspected.
+	// The phone still needs to trust Superman's own CA.
+	AllowInvalidTLS bool
 	// CanRoute: an Android phone Superman can route through its cable.
 	CanRoute bool
 	// Route is the person's switch, Routed whether the phone's proxy is set
@@ -741,7 +939,7 @@ func (g *Gateway) TrafficSetup(deviceID string) (TrafficSetup, error) {
 	}
 	g.mu.Lock()
 	_, can := d.provider.(driver.ProxyRouter)
-	s := TrafficSetup{CanRoute: can, Route: g.trafficRoute[d.id]}
+	s := TrafficSetup{CanRoute: can, Route: g.trafficRoute[d.id], AllowInvalidTLS: g.trafficInsecureTLS[d.id]}
 	g.mu.Unlock()
 	g.cap.mu.Lock()
 	defer g.cap.mu.Unlock()

@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -89,14 +91,39 @@ type Options struct {
 	// range; nil takes no phone at a Tailscale address. TrafficDial
 	// replaces the proxy's own dial, and its refusal of this computer's
 	// addresses (tests).
-	TrafficPort       int
-	TrafficSetupPort  int
-	TrafficCA         *traffic.CA
-	TrafficKeys       secret.Store
-	TrafficTransport  http.RoundTripper
-	TrafficInterfaces func() ([]netip.Prefix, error)
-	TrafficTailnet    func(ctx context.Context) (tailnet.Status, error)
-	TrafficDial       func(ctx context.Context, network, addr string) (net.Conn, error)
+	TrafficPort      int
+	TrafficSetupPort int
+	// TrafficHTTP3Port is the UDP listener for transparent HTTP/3 capture.
+	// Zero follows TrafficPort; TCP and UDP may use the same numeric port.
+	TrafficHTTP3Port int
+	TrafficCA        *traffic.CA
+	TrafficKeys      secret.Store
+	TrafficTransport http.RoundTripper
+	// TrafficUpstreamProxy routes HTTP/1.1, CONNECT and HTTPS/HTTP/2
+	// upstream connections through a static HTTP proxy. HTTP/3/QUIC remains
+	// direct because an HTTP proxy cannot carry QUIC datagrams.
+	TrafficUpstreamProxy *url.URL
+	// TrafficTLSClientConfig supplies upstream client certificates/custom roots
+	// for HTTPS and HTTP/3 mTLS. The callback is called with the phone id.
+	TrafficTLSClientConfig func(device string) *tls.Config
+	TrafficInterfaces      func() ([]netip.Prefix, error)
+	TrafficTailnet         func(ctx context.Context) (tailnet.Status, error)
+	TrafficDial            func(ctx context.Context, network, addr string) (net.Conn, error)
+	// TrafficTransparent enables the optional privileged transparent packet
+	// adapter. Windows uses WinDivert; Linux uses REDIRECT/TPROXY
+	// original-destination sockets. It redirects the selected phones' raw
+	// TCP/UDP/QUIC packets into the same capture store.
+	// TrafficTransparentIP overrides the local interface address used for the
+	// redirected listeners; when empty Gateway chooses the interface matching
+	// the first active phone.
+	TrafficTransparent       bool
+	TrafficTransparentIP     netip.Addr
+	TrafficTransparentFilter string
+	// On macOS these are the PF rdr listener ports. Zero uses deterministic
+	// offsets from TrafficPort; Windows/Linux may keep dynamic listeners.
+	TrafficTransparentTCPPort   int
+	TrafficTransparentUDPPort   int
+	TrafficTransparentHTTP3Port int
 
 	Logger *slog.Logger
 }
@@ -176,11 +203,16 @@ type Gateway struct {
 	wifiOn           bool                      // the providers use phones over Wi-Fi (SetWiFi)
 	keepDays         int                       // history retention; 0 keeps everything
 	// trafficOn lists the phones whose network traffic agents may read
-	// (traffic.go), trafficRoute the Android phones Superman routes through
-	// itself during tasks (capture.go).
-	trafficOn    map[string]bool
-	trafficRoute map[string]bool
-	prune        chan struct{} // asks the retention loop to run now
+	// (traffic.go). trafficMonitor is the owner's local always-on monitor;
+	// trafficInsecureTLS is an explicit internal-test escape hatch for
+	// upstream servers whose certificate does not match the address used by
+	// the app. trafficRoute lists Android phones routed through Superman
+	// during tasks.
+	trafficOn          map[string]bool
+	trafficMonitor     map[string]bool
+	trafficInsecureTLS map[string]bool
+	trafficRoute       map[string]bool
+	prune              chan struct{} // asks the retention loop to run now
 	// serviceRestarts is when the device service of each platform last
 	// restarted through Superman, by the person's click or by itself
 	// (servicerestart.go). restarting has a restart Superman runs by itself
@@ -216,28 +248,30 @@ var _ API = (*Gateway)(nil)
 func New(o Options) (*Gateway, error) {
 	o.defaults()
 	g := &Gateway{
-		opt:              o,
-		log:              o.Logger,
-		policy:           o.Policy,
-		devices:          map[string]*device{},
-		sessions:         map[string]*Session{},
-		agents:           map[string]*agentState{},
-		apSteps:          map[string]stepRef{},
-		subs:             map[chan Event]struct{}{},
-		hubs:             map[string]*hub{},
-		background:       map[string]bool{},
-		removed:          map[string]bool{},
-		removedUnplugged: map[string]bool{},
-		paused:           map[string]bool{},
-		known:            map[string]bool{},
-		names:            map[string]history.Device{},
-		chosen:           map[string]string{},
-		started:          map[string]bool{},
-		prune:            make(chan struct{}, 1),
-		trafficOn:        map[string]bool{},
-		trafficRoute:     map[string]bool{},
-		windows:          map[string]*unlockWindow{},
-		pinRefused:       map[string]bool{},
+		opt:                o,
+		log:                o.Logger,
+		policy:             o.Policy,
+		devices:            map[string]*device{},
+		sessions:           map[string]*Session{},
+		agents:             map[string]*agentState{},
+		apSteps:            map[string]stepRef{},
+		subs:               map[chan Event]struct{}{},
+		hubs:               map[string]*hub{},
+		background:         map[string]bool{},
+		removed:            map[string]bool{},
+		removedUnplugged:   map[string]bool{},
+		paused:             map[string]bool{},
+		known:              map[string]bool{},
+		names:              map[string]history.Device{},
+		chosen:             map[string]string{},
+		started:            map[string]bool{},
+		prune:              make(chan struct{}, 1),
+		trafficOn:          map[string]bool{},
+		trafficMonitor:     map[string]bool{},
+		trafficInsecureTLS: map[string]bool{},
+		trafficRoute:       map[string]bool{},
+		windows:            map[string]*unlockWindow{},
+		pinRefused:         map[string]bool{},
 	}
 	if g.policy == nil {
 		g.policy = policy.Default()

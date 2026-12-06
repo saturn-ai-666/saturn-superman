@@ -291,7 +291,7 @@ func TestPhoneAppRefuses(t *testing.T) {
 	ctx := context.Background()
 	x := newExtraDev("pixel", "Pixel 9")
 	x.pkgs = map[string]driver.Package{
-		"companion": {ID: "app.pinky.companion", Name: "Superman", Version: "9"},
+		"companion": {ID: "app.superman.companion", Name: "Superman", Version: "9"},
 		"settings":  {ID: "com.android.settings", Name: "Settings", Version: "99"},
 		"chase":     {ID: "com.chase.sig.android", Name: "Chase", Version: "5.0"},
 	}

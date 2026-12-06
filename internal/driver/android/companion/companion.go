@@ -43,8 +43,8 @@ type App struct {
 
 // The app's builds.
 var (
-	Release = App{Package: "app.pinky.companion", Socket: "pinky_companion", Label: "Superman", OldLabel: "Superman Companion"}
-	Dev     = App{Package: "app.pinky.companion.dev", Socket: "pinky_companion_dev", Label: "Superman (dev)", OldLabel: "Superman Companion (dev)"}
+	Release = App{Package: "app.superman.companion", Socket: "pinky_companion", Label: "Superman", OldLabel: "Superman Companion"}
+	Dev     = App{Package: "app.superman.companion.dev", Socket: "pinky_companion_dev", Label: "Superman (dev)", OldLabel: "Superman Companion (dev)"}
 )
 
 // labeled reports whether a service list from dumpsys accessibility, such
@@ -60,10 +60,10 @@ func (a App) labeled(line string) bool {
 
 // ServiceClass is the accessibility service's class, the same in every
 // build.
-const ServiceClass = "app.pinky.companion.SupermanAccessibilityService"
+const ServiceClass = "app.superman.companion.SupermanAccessibilityService"
 
 // Component is the build's service as Android lists it in
-// enabled_accessibility_services: "app.pinky.companion/.SupermanAccessibilityService"
+// enabled_accessibility_services: "app.superman.companion/.SupermanAccessibilityService"
 // for the release build, the full class name for the development build,
 // whose class is outside its package.
 func (a App) Component() string {

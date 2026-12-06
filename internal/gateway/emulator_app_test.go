@@ -223,7 +223,7 @@ func TestEmulatorApp(t *testing.T) {
 	}
 
 	// Superman's own and system apps are refused without asking.
-	for _, name := range []string{"Settings", "app.pinky.companion"} {
+	for _, name := range []string{"Settings", "app.superman.companion"} {
 		time.Sleep(300 * time.Millisecond)
 		res = wait(app(AppRequest{Action: "uninstall", App: name}))
 		noNeed()

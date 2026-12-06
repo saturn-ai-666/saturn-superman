@@ -51,7 +51,7 @@ func (op Op) AppChange() bool {
 // never press them.
 // The Android companion keeps the legacy package ids so existing installations
 // and signed updates remain usable after the desktop product was renamed.
-var supermanScreens = []string{"app.pinky.companion", "app.pinky.companion.dev"}
+var supermanScreens = []string{"app.superman.companion", "app.superman.companion.dev"}
 
 // IPhoneApp begins the bundle ids of Superman's iPhone app (ios/), whose
 // screen holds the person's approvals and Stop as the Android app's do and

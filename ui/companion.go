@@ -17,7 +17,7 @@ import (
 )
 
 // Superman on the phone (Superman Companion before November 2026; the package is
-// still app.pinky.companion) is the Android app that reads the screen and
+// still app.superman.companion) is the Android app that reads the screen and
 // types for Superman. It ships inside Superman; a phone without it, or with an
 // older one, gets an Install card on its page. Nothing is installed without
 // the person's click, except that with Update automatically on Superman

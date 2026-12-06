@@ -64,8 +64,8 @@ func usage() {
                              English ones, then each translation's
   stamp <version>            write the version into cmd/superman/mygo.json
   manifest -dir <dir> -version <version> [-repo owner/name]
-                             write latest.json, the cask (superman.rb) and
-                             SHA256SUMS in dir
+                             write latest.json and SHA256SUMS in dir; when
+                             Apple archives are present, write superman.rb too
   cask [-repo owner/name] <latest.json>
                              print the Homebrew cask of a release
   zip <out.zip> <dir>        zip the files in dir
@@ -522,13 +522,19 @@ func runManifest(args []string) error {
 	if err := writeJSON(filepath.Join(*dir, "latest.json"), m); err != nil {
 		return err
 	}
-	// The tap takes the cask from the latest release.
-	cask, err := Cask(m, *repo)
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(*dir, caskFile), []byte(cask), 0o644); err != nil {
-		return err
+	// The Homebrew tap takes the cask from releases that carry both Apple
+	// archives. The Android/Windows/Linux release workflow deliberately does
+	// not require or publish a cask.
+	if _, arm := m.Assets["darwin-arm64"]; arm {
+		if _, intel := m.Assets["darwin-amd64"]; intel {
+			cask, err := Cask(m, *repo)
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(*dir, caskFile), []byte(cask), 0o644); err != nil {
+				return err
+			}
+		}
 	}
 	return WriteChecksums(*dir)
 }

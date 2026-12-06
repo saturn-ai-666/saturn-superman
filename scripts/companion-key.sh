@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Makes the release signing key of Superman for Android (app.pinky.companion,
+# Makes the release signing key of Superman for Android (app.superman.companion,
 # called Superman Companion before November 2026), keeps a copy in 1Password
 # and sets the release workflow's secrets COMPANION_KEYSTORE and
 # COMPANION_KEYSTORE_PASSWORD with it (docs/RELEASING.md › Setting it up):

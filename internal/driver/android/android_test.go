@@ -441,7 +441,7 @@ RootTask id=122 bounds=[0,0][1080,2400] displayId=1038 userId=0
 		got[1].id != 122 || got[1].display != 1038 || got[1].tasks[0] != 122 {
 		t.Errorf("Android 16: %+v", got)
 	}
-	android10 := "Stack id=60 bounds=[0,0][1080,1920] displayId=0 userId=0\n configuration={1.0}\n  taskId=66: app.pinky.companion/app.pinky.companion.MainActivity bounds=[0,0][1080,1920]\n  taskId=67: app.pinky.companion/x.Y bounds=[0,0][1080,1920]\n"
+	android10 := "Stack id=60 bounds=[0,0][1080,1920] displayId=0 userId=0\n configuration={1.0}\n  taskId=66: app.superman.companion/app.superman.companion.MainActivity bounds=[0,0][1080,1920]\n  taskId=67: app.superman.companion/x.Y bounds=[0,0][1080,1920]\n"
 	got = parseRootTasks(android10)
 	if len(got) != 1 || got[0].id != 60 || len(got[0].tasks) != 2 || got[0].tasks[1] != 67 {
 		t.Errorf("Android 10: %+v", got)

@@ -2022,7 +2022,7 @@
   "@trafficTitle": {
     "description": "Settings › Phones: a phone's switch that lets agents read the web requests the phone makes during their tasks (phone_traffic), through Superman's own proxy. Off by default."
   },
-  "trafficDesc": "Agents may see the web requests this phone makes during their tasks, once its proxy is set to Superman. Superman asks you first in each task, hides passwords and tokens, and never decrypts banking, payment or password apps.",
+  "trafficDesc": "Once this phone's proxy is set to Superman, agents may see its web requests during tasks and the live interface panel can show requests from manual actions. Passwords and tokens are hidden, and banking, payment or password apps are never decrypted.",
   "@trafficDesc": {
     "description": "Settings › Phones: the line under Read network traffic."
   },
@@ -2186,7 +2186,7 @@
   "@trafficAndroidAppsWarning": {
     "description": "A warning under the Android steps: apps targeting API 24 or later ignore user-installed certificates."
   },
-  "trafficOutsideTasks": "Superman's proxy runs only during this phone's tasks. At other times, and while Superman isn't running, the phone connects directly. If the phone can't reach the proxy setup link at all (on another network, or with this computer asleep), it may not connect until it can, so set its proxy back to Off when you no longer need this.",
+  "trafficOutsideTasks": "When Read network traffic is on, Superman keeps listening to this phone so manual actions and agent tasks appear in the live interface panel. When Superman isn't running, the phone connects directly; set its proxy back to Off when you no longer need this.",
   "@trafficOutsideTasks": {
     "description": "A note under the steps: the proxy listens only during tasks; otherwise the automatic proxy goes direct, but a phone that can't fetch the setup link may stop connecting."
   },
@@ -13256,5 +13256,22 @@
   "@testStudioFailed": {
     "description": "Error shown in the mobile test studio.",
     "placeholders": {"error": {"type": "String", "example": "file not found"}}
+  },
+  "testStudioExportHTML": "Export HTML report",
+  "@testStudioExportHTML": {
+    "description": "Button that exports a self-contained HTML report with embedded test evidence images."
+  },
+  "testStudioExportExcel": "Export Excel report",
+  "@testStudioExportExcel": {
+    "description": "Button that exports the test cases and execution evidence summary as an XLSX workbook."
+  },
+  "testStudioExported": "Exported test report: {path}",
+  "@testStudioExported": {
+    "description": "Status shown after a test-studio report was written.",
+    "placeholders": {"path": {"type": "String", "example": "report.html"}}
+  },
+  "testStudioNoRun": "No test batch has started yet. The report will mark cases as not run.",
+  "@testStudioNoRun": {
+    "description": "Status shown when exporting a test-studio project before a run has started."
   }
 }

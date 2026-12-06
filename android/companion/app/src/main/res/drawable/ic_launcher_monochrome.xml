@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Monochrome adaptive-icon layer for Android 13 and later. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:fillColor="@android:color/transparent" android:strokeColor="#FF000000" android:strokeWidth="3" android:pathData="M31,20H44A7,7 0,0 1,51 27V71A7,7 0,0 1,44 78H31A7,7 0,0 1,24 71V27A7,7 0,0 1,31 20ZM64,20H77A7,7 0,0 1,84 27V71A7,7 0,0 1,77 78H64A7,7 0,0 1,57 71V27A7,7 0,0 1,64 20Z" />
-    <path android:fillColor="@android:color/transparent" android:strokeColor="#FF000000" android:strokeWidth="3" android:pathData="M47,43H61A5,5 0,0 1,66 48V57A5,5 0,0 1,61 62H47A5,5 0,0 1,42 57V48A5,5 0,0 1,47 43ZM48,52L52,56L60,47" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#FF111111"
+        android:strokeWidth="8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M75,38C67,30 57,26 45,26C30,26 20,32 20,42C20,66 71,52 71,79C71,90 60,98 44,98C30,98 18,93 10,79" />
 </vector>

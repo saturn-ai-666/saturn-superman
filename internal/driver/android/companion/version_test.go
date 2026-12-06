@@ -33,14 +33,14 @@ func writeAPK(t *testing.T, files map[string]string) string {
 func TestAPKVersion(t *testing.T) {
 	apk := writeAPK(t, map[string]string{
 		"AndroidManifest.xml": "binary",
-		versionAsset:          `{"package":"app.pinky.companion","version_name":"0.1.0","version_code":69}` + "\n",
+		versionAsset:          `{"package":"app.superman.companion","version_name":"0.1.0","version_code":69}` + "\n",
 	})
 	app, v, err := APKVersion(apk)
 	// Not signed: no signer.
 	if err != nil || app != Release || v != (Version{Name: "0.1.0", Code: 69}) {
 		t.Errorf("APKVersion = %+v, %+v, %v", app, v, err)
 	}
-	dev := writeAPK(t, map[string]string{versionAsset: `{"package":"app.pinky.companion.dev","version_name":"0.0.0-dev","version_code":470}`})
+	dev := writeAPK(t, map[string]string{versionAsset: `{"package":"app.superman.companion.dev","version_name":"0.0.0-dev","version_code":470}`})
 	if app, v, err := APKVersion(dev); err != nil || app != Dev || v.Code != 470 {
 		t.Errorf("development build: %+v, %+v, %v", app, v, err)
 	}
@@ -58,7 +58,7 @@ func TestAPKVersion(t *testing.T) {
 }
 
 func TestParsePackageVersion(t *testing.T) {
-	out := "Packages:\n  Package [app.pinky.companion] (1a2b3c):\n    userId=10190\n    versionCode=68 minSdk=29 targetSdk=36\n    versionName=0.1.0\n"
+	out := "Packages:\n  Package [app.superman.companion] (1a2b3c):\n    userId=10190\n    versionCode=68 minSdk=29 targetSdk=36\n    versionName=0.1.0\n"
 	if v, ok := parsePackageVersion(out); !ok || v != (Version{Name: "0.1.0", Code: 68}) {
 		t.Errorf("parsePackageVersion = %+v, %v", v, ok)
 	}
@@ -66,7 +66,7 @@ func TestParsePackageVersion(t *testing.T) {
 		t.Errorf("not installed = %+v, %v", v, ok)
 	}
 	// As the Mi 10 Pro (Android 17) prints it for release 2026.1108.3.
-	mi := "Packages:\n  Package [app.pinky.companion] (5e1a2f0):\n    versionCode=384 minSdk=29 targetSdk=36\n    versionName=2026.1108.3\n" +
+	mi := "Packages:\n  Package [app.superman.companion] (5e1a2f0):\n    versionCode=384 minSdk=29 targetSdk=36\n    versionName=2026.1108.3\n" +
 		"    signatures=PackageSignatures{97e501d version:2, signatures:[dd80ed25], past signatures:[]}\n"
 	v, ok := parsePackageVersion(mi)
 	if !ok || v != (Version{Name: "2026.1108.3", Code: 384, Signer: OldPublicSigner}) {

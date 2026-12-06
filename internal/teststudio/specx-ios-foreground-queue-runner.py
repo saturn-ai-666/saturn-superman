@@ -9,8 +9,6 @@ before loading the same controller.
 
 from __future__ import annotations
 
-import json
-import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -91,6 +89,13 @@ def ios_get_current_case(config: dict, expected_mode: str = "foreground") -> dic
         if len(running) > 1:
             raise skill_runner.RunnerError("同一 iOS 执行器存在多个运行用例")
         current = dict(running[0]) if running else None
+        waiting = [
+            case
+            for case in state["cases"].values()
+            if case["lifecycle"] == "waiting_device" and case.get("worker_id") == config["worker_id"]
+        ]
+    if waiting and ios_ready(config):
+        skill_runner.resume_device_waiters(config, expected_mode)
     if current is not None:
         return current
     claimed = skill_runner.run_state(

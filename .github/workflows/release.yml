@@ -3,16 +3,13 @@ run-name: Release ${{ inputs.tag || github.ref_name }}
 
 # A tag v<version>, which `scripts/release.sh tag` pushes with its commit,
 # is a release: this builds the companion APK (Superman for Android, one APK
-# with Superman's core, built with the runner's Android NDK), Superman for Windows and Linux
-# (Ubuntu, with the FFmpeg and adb that scripts/ffmpeg.sh and
-# scripts/adb.sh build in containers) and Superman.app for Apple silicon and
-# Intel (macOS: signed with the Developer ID, both disk images notarized at
-# once, the tickets stapled), checks that the Linux and Windows packages'
-# FFmpeg decodes and that every package's adb runs a server (on Ubuntu,
-# GitHub's Windows runner and macOS), then publishes the GitHub release,
-# latest.json last. The steps are the scripts at the tag: scripts/dist.sh
-# builds, scripts/publish.sh publishes. The Homebrew tap takes the cask
-# that the release carries. See docs/RELEASING.md.
+# with Superman's core, built with the runner's Android NDK) and Superman for
+# Windows and Linux (Ubuntu, with the FFmpeg and adb that scripts/ffmpeg.sh
+# and scripts/adb.sh build in containers), checks the packages' FFmpeg and
+# adb, then publishes the GitHub release, latest.json last. iOS and macOS
+# artifacts are intentionally not part of this release. The steps are the
+# scripts at the tag: scripts/dist.sh builds, scripts/publish.sh publishes.
+# See docs/RELEASING.md.
 on:
   push:
     tags: ["v*"]
@@ -241,142 +238,9 @@ jobs:
         run: |
           SUPERMAN_ADB_APP="$RUNNER_TEMP\windows-package" go test -count=1 -run TestPackagedADB -v ./internal/driver/android/adb/ | grep -E -e '--- |^(ok|FAIL)|packaged_test.go'
 
-  macos:
-    name: macOS
-    needs: companion
-    runs-on: macos-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ env.REF }}
-          persist-credentials: false
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-      - name: Cache FFmpeg
-        id: ffmpeg
-        uses: actions/cache@v6
-        with:
-          path: build/ffmpeg-dist
-          key: ffmpeg-macos-${{ hashFiles('scripts/ffmpeg.sh') }}
-      - name: Install nasm, for FFmpeg's Intel assembly
-        if: steps.ffmpeg.outputs.cache-hit != 'true'
-        run: brew install --quiet nasm
-      - name: Cache adb
-        id: adb
-        uses: actions/cache@v6
-        with:
-          path: build/adb-dist
-          key: adb-macos-${{ hashFiles('scripts/adb.sh', 'scripts/adb/**') }}
-      - name: Install CMake, for adb
-        if: steps.adb.outputs.cache-hit != 'true'
-        run: command -v cmake >/dev/null || brew install --quiet cmake
-      - name: Put the Developer ID and the notary's credentials in a keychain
-        env:
-          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-          NOTARY_API_KEY: ${{ secrets.NOTARY_API_KEY }}
-          NOTARY_API_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
-          NOTARY_API_ISSUER: ${{ secrets.NOTARY_API_ISSUER }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-        run: |
-          if [ -z "$MACOS_CERTIFICATE" ]; then
-            echo "::error::The secret MACOS_CERTIFICATE (the Developer ID Application certificate as a base64 .p12) is not set; see docs/RELEASING.md, or publish from the Mac with scripts/release.sh publish $TAG"
-            exit 1
-          fi
-          keychain="$RUNNER_TEMP/superman-signing.keychain-db"
-          password="$(openssl rand -base64 24)"
-          security create-keychain -p "$password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$password" "$keychain"
-          printf '%s' "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
-          security import "$RUNNER_TEMP/developer-id.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
-          rm -f "$RUNNER_TEMP/developer-id.p12"
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          security find-identity -v -p codesigning "$keychain"
-          if [ -n "$NOTARY_API_KEY" ]; then
-            printf '%s\n' "$NOTARY_API_KEY" > "$RUNNER_TEMP/notary-key.p8"
-            xcrun notarytool store-credentials superman-notary --keychain "$keychain" \
-              --key "$RUNNER_TEMP/notary-key.p8" --key-id "$NOTARY_API_KEY_ID" --issuer "$NOTARY_API_ISSUER" >/dev/null
-          elif [ -n "$APPLE_ID" ]; then
-            xcrun notarytool store-credentials superman-notary --keychain "$keychain" \
-              --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" >/dev/null
-          else
-            echo "::error::Neither NOTARY_API_KEY (an App Store Connect API key) nor APPLE_ID is set, so nothing can notarize; see docs/RELEASING.md"
-            exit 1
-          fi
-          echo "NOTARY_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@v8
-        with:
-          name: companion
-          path: ${{ runner.temp }}/companion
-      # The iPhone app kit, from which desktop Superman builds Superman's iPhone
-      # app with the person's team to host WebDriverAgent
-      # (internal/driver/ios/appinstall.go). Packed before the apps, which
-      # carry its SHA-256 and build no other kit.
-      - name: Pack the iPhone app kit
-        run: |
-          command -v xcodegen >/dev/null || brew install --quiet xcodegen
-          mkdir -p "$RUNNER_TEMP/dist"
-          ios/build.sh kit "$RUNNER_TEMP/dist/superman-iphone-${TAG#v}.tar.gz" "${TAG#v}"
-      - name: Build, sign and notarize
-        env:
-          STRICT: "1"
-          COMPANION_APK: ${{ runner.temp }}/companion/superman-android.apk
-          SIGN: ${{ vars.MACOS_SIGN_IDENTITY }}
-          GH_TOKEN: ${{ github.token }} # scripts/adb.sh, when github.com's release downloads fail
-        run: |
-          go run ./scripts/release stamp "${TAG#v}"
-          IPHONE_KIT="$RUNNER_TEMP/dist/superman-iphone-${TAG#v}.tar.gz" scripts/dist.sh darwin "$RUNNER_TEMP/dist"
-      # The apps refuse any other kit only if they carry this one's hash. Go
-      # writes the -ldflags into the binary's build info even when -X sets
-      # nothing, so the hash must be there more often than "=<hash>" is:
-      # once more, as the value of main.iphoneKitSHA256.
-      - name: Check that the apps carry the iPhone app kit's SHA-256
-        run: |
-          sum=$(shasum -a 256 "$RUNNER_TEMP/dist/superman-iphone-${TAG#v}.tar.gz" | cut -d' ' -f1)
-          case $sum in *[!0-9a-f]* | '') echo "::error::no SHA-256 for the iPhone app kit"; exit 1 ;; esac
-          for arch in arm64 amd64; do
-            dir="$RUNNER_TEMP/check-kit-$arch"
-            ditto -x -k "$RUNNER_TEMP/dist/superman-${TAG#v}-darwin-$arch.zip" "$dir"
-            bin="$dir/Superman.app/Contents/MacOS/Superman"
-            all=$(grep -a -o "$sum" "$bin" | wc -l)
-            flags=$(grep -a -o "=$sum" "$bin" | wc -l)
-            if [ "$all" -le "$flags" ]; then
-              echo "::error::Superman.app for $arch doesn't carry the iPhone app kit's SHA-256 ($sum) in main.iphoneKitSHA256"
-              exit 1
-            fi
-          done
-      - name: Check that the apps' adb runs a server
-        run: |
-          for arch in arm64 amd64; do
-            if [ "$arch" = amd64 ] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
-              echo "No Rosetta on this runner: the Intel app's adb was checked for its processor only"
-              continue
-            fi
-            dir="$RUNNER_TEMP/check-adb-$arch"
-            ditto -x -k "$RUNNER_TEMP/dist/superman-${TAG#v}-darwin-$arch.zip" "$dir"
-            SUPERMAN_ADB_APP="$dir/Superman.app" go test -count=1 -run TestPackagedADB -v ./internal/driver/android/adb/ | grep -E -e '--- |^(ok|FAIL)|packaged_test.go'
-          done
-      - uses: actions/upload-artifact@v7
-        with:
-          name: macos
-          path: ${{ runner.temp }}/dist/
-          if-no-files-found: error
-          retention-days: 3
-      - name: Remove the keychain
-        if: always()
-        run: |
-          security delete-keychain "$RUNNER_TEMP/superman-signing.keychain-db" 2>/dev/null || true
-          rm -f "$RUNNER_TEMP/notary-key.p8"
-
   publish:
     name: Publish
-    needs: [linux-windows, windows, macos]
+    needs: [linux-windows, windows]
     if: github.event_name == 'push' || inputs.publish
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -393,10 +257,6 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: linux-windows
-          path: ${{ runner.temp }}/dist
-      - uses: actions/download-artifact@v8
-        with:
-          name: macos
           path: ${{ runner.temp }}/dist
       # Superman for Android on its own too: the feed's android-arm64, which the
       # app updates itself from, and a download that needs no computer.

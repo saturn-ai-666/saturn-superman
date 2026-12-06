@@ -202,7 +202,7 @@ func TestEvents(t *testing.T) {
 		t.Errorf("events request: %v", req)
 	}
 	now := time.Now().UnixMilli()
-	p.events <- `{"event":"toast","time":` + itoa(now) + `,"package":"app.pinky.companion","text":"Toast 测试"}`
+	p.events <- `{"event":"toast","time":` + itoa(now) + `,"package":"app.superman.companion","text":"Toast 测试"}`
 	p.events <- `{"event":"notification","time":` + itoa(now) + `,"display":-1,"package":"com.example","title":"Alice","text":"See you at 7","category":"msg"}`
 	p.events <- `{"event":"content","time":` + itoa(now) + `,"display":7,"package":"com.example","count":3}`
 

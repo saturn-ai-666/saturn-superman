@@ -21,7 +21,7 @@ func TestServerPorts(t *testing.T) {
   506 adb -L tcp:192.168.1.5:5051 fork-server server --reply-fd 4
   507 adb -L localfilesystem:/tmp/adb.sock fork-server server --reply-fd 4
   508 adb -P 5053 devices -l
-  509 adb -s emulator-5600 shell run-as app.pinky.companion.dev ./corectl stop
+  509 adb -s emulator-5600 shell run-as app.superman.companion.dev ./corectl stop
   510 grep -L tcp:5055 fork-server server
   511 dns-sd -B _adb._tcp local.
   512 /usr/bin/scrcpy -L tcp:5057 fork-server server

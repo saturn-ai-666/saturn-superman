@@ -127,7 +127,7 @@ build() {
 		if [ "$strict" = 1 ]; then
 			# Never ship the development build of the companion.
 			case $(unzip -p "$apk" assets/superman-companion.json) in
-			*'"package":"app.pinky.companion"'*) ;;
+			*'"package":"app.superman.companion"'*) ;;
 			*) die "$apk is not the companion's release build (scripts/dist.sh companion with the release key)" ;;
 			esac
 		fi
@@ -142,10 +142,10 @@ build() {
 }
 
 # companion builds the companion APK. A release carries the release build,
-# app.pinky.companion, signed with Superman's release key: Android installs an
+# app.superman.companion, signed with Superman's release key: Android installs an
 # update only when it is signed with the installed app's key, so nobody
 # else can sign one. Without the key, a dry run carries the development
-# build, app.pinky.companion.dev, signed with this machine's own key, which
+# build, app.superman.companion.dev, signed with this machine's own key, which
 # released Supermans do not use; a strict build stops.
 companion() {
 	if [ -n "${SUPERMAN_COMPANION_KEYSTORE:-}" ]; then
@@ -154,13 +154,13 @@ companion() {
 		[ -n "${SUPERMAN_COMPANION_KEYSTORE_PASSWORD:-}" ] || die "SUPERMAN_COMPANION_KEYSTORE_PASSWORD is not set"
 		make companion-release
 		apk=$root/android/companion/app/build/outputs/apk/release/app-release.apk
-		pkg=app.pinky.companion
+		pkg=app.superman.companion
 	else
-		lacking "no release key for the companion (SUPERMAN_COMPANION_KEYSTORE): the apps carry its development build, app.pinky.companion.dev, signed with this machine's key, which must never be published"
+		lacking "no release key for the companion (SUPERMAN_COMPANION_KEYSTORE): the apps carry its development build, app.superman.companion.dev, signed with this machine's key, which must never be published"
 		say "the companion APK (Superman $version), the development build"
 		make companion
 		apk=$root/android/companion/app/build/outputs/apk/debug/app-debug.apk
-		pkg=app.pinky.companion.dev
+		pkg=app.superman.companion.dev
 	fi
 	# The build and version Superman reads from the APK it carries.
 	info=$(unzip -p "$apk" assets/superman-companion.json)
@@ -176,7 +176,7 @@ companion() {
 		case $libs in
 		*"$lib"*) ;;
 		*)
-			[ "$pkg" = app.pinky.companion ] && die "the APK lacks $lib (scripts/androidcore.sh core)"
+			[ "$pkg" = app.superman.companion ] && die "the APK lacks $lib (scripts/androidcore.sh core)"
 			lacking "the development APK lacks $lib (scripts/androidcore.sh core): it does not run tasks on the phone, or does not install on every phone"
 			;;
 		esac

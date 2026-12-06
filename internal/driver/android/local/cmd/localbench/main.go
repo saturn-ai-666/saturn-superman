@@ -2,7 +2,7 @@
 // it runs on, through the Android app's local socket only: no adb input,
 // no screencap. Run it on the phone (adb push, then adb shell, whose uid the
 // service accepts) while Superman's accessibility service is on; -dev picks
-// the development build (app.pinky.companion.dev).
+// the development build (app.superman.companion.dev).
 //
 // It opens Settings, scrolls it, taps its search field, types into it,
 // long-presses it, goes back and home, and prints each action's latency.

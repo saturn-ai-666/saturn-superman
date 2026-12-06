@@ -76,15 +76,17 @@ func apkVersionCode(path string) (int, error) {
 }
 
 // archives names the file of each platform that the updater installs, by
-// version: a zip of the signed, notarized and stapled Superman.app on macOS
-// (made with ditto), the installer on Windows, which the updater opens and
-// which installs over the installed version, and the archive `mygo build`
-// makes on Linux, which its install.sh installs.
-var archives = []struct{ platform, name string }{
-	{"darwin-arm64", "superman-%s-darwin-arm64.zip"},
-	{"darwin-amd64", "superman-%s-darwin-amd64.zip"},
-	{"windows-amd64", "superman-setup-%s-amd64.exe"},
-	{"linux-amd64", "superman-%s-linux-amd64.tar.gz"},
+// version. Apple archives are optional: the release workflow currently
+// publishes Android, Windows and Linux, while older/local releases may still
+// carry them.
+var archives = []struct {
+	platform, name string
+	required       bool
+}{
+	{"darwin-arm64", "superman-%s-darwin-arm64.zip", false},
+	{"darwin-amd64", "superman-%s-darwin-amd64.zip", false},
+	{"windows-amd64", "superman-setup-%s-amd64.exe", true},
+	{"linux-amd64", "superman-%s-linux-amd64.tar.gz", true},
 }
 
 // archiveName returns the file name of a platform's archive.
@@ -133,6 +135,7 @@ func BuildManifest(dir, version, repo, notes string, now time.Time, partial bool
 		Notes:   notes,
 		Assets:  map[string]Asset{},
 	}
+	var requiredMissing []string
 	for _, a := range archives {
 		name := fmt.Sprintf(a.name, m.Version)
 		sum, size, err := fileSum(filepath.Join(dir, name))
@@ -149,6 +152,7 @@ func BuildManifest(dir, version, repo, notes string, now time.Time, partial bool
 	switch sum, size, err := fileSum(apk); {
 	case os.IsNotExist(err):
 		missing = append(missing, androidAPK)
+		requiredMissing = append(requiredMissing, androidAPK)
 	case err != nil:
 		return nil, nil, err
 	default:
@@ -158,8 +162,14 @@ func BuildManifest(dir, version, repo, notes string, now time.Time, partial bool
 		}
 		m.Assets[androidPlatform] = Asset{URL: downloadURL(repo, m.Tag, androidAPK), SHA256: sum, Size: size, VersionCode: code}
 	}
-	if len(missing) > 0 && !partial {
-		return nil, missing, fmt.Errorf("%s lacks %s", dir, strings.Join(missing, ", "))
+	for _, a := range archives {
+		name := fmt.Sprintf(a.name, m.Version)
+		if _, ok := m.Assets[a.platform]; !ok && a.required {
+			requiredMissing = append(requiredMissing, name)
+		}
+	}
+	if len(requiredMissing) > 0 && !partial {
+		return nil, missing, fmt.Errorf("%s lacks %s", dir, strings.Join(requiredMissing, ", "))
 	}
 	return m, missing, nil
 }

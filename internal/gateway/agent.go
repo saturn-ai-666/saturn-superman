@@ -215,8 +215,9 @@ type ReleaseRequest struct {
 	Call
 	Outcome string // done, failed, partial or cancelled
 	Summary string
-	// Export saves the task's report in the phone's folder on Superman's
-	// computer once it ends (save.go).
+	// Export additionally offers the task's screen recording for the report.
+	// The HTML report itself is saved automatically when the gateway has a
+	// data folder.
 	Export bool
 }
 
@@ -1462,6 +1463,10 @@ func (s *Session) Release(ctx context.Context, req ReleaseRequest) *Result {
 			g.addStepLocked(l.task, StepView{Tool: "phone_release", Args: argsJSON(map[string]any{"export": true}),
 				Text: text, Status: string(StatusSettled), At: time.Now()}, "", "")
 			exports = append(exports, e)
+		} else if g.opt.DataDir != "" {
+			// Every ended task gets a lightweight HTML evidence bundle. An
+			// explicit export remains the opt-in path for screen recordings.
+			exports = append(exports, taskExport{task: l.task.id, device: l.dev.name(), dir: g.FilesDir(l.dev.id)})
 		}
 		g.addStepLocked(l.task, StepView{Tool: "phone_release", Args: argsJSON(map[string]any{"outcome": outcome, "summary": req.Summary}),
 			Text: "Finished: " + outcome, Status: string(StatusSettled), At: time.Now()}, "", "")

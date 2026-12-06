@@ -218,7 +218,7 @@ func (g *Gateway) logsRefused(app driver.App) (string, bool) {
 // Superman on the phone, Superman's iPhone app (which may host WebDriverAgent for
 // a computer), or the WebDriverAgent helper on an iPhone.
 func supermanApp(id string) bool {
-	return id == "app.pinky.companion" || strings.HasPrefix(id, "app.pinky.companion.") ||
+	return id == "app.superman.companion" || strings.HasPrefix(id, "app.superman.companion.") ||
 		policy.IsSupermanApp(screen.App{ID: id})
 }
 

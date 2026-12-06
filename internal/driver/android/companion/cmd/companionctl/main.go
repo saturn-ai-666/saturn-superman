@@ -59,7 +59,7 @@ Commands from ping on turn the service on for their run and restore
 enabled_accessibility_services afterwards; -keep leaves it on. "enable"
 leaves it on; "disable" removes Superman's entry whoever added it;
 "coldstart" leaves the service as it found it. -dev talks to the
-development build (app.pinky.companion.dev, what make companion builds)
+development build (app.superman.companion.dev, what make companion builds)
 instead of the release build.`
 
 func main() {
@@ -72,7 +72,7 @@ func main() {
 	}
 	serial := flag.String("s", os.Getenv("SUPERMAN_DEVICE"), "device serial (default $SUPERMAN_DEVICE)")
 	keep := flag.Bool("keep", false, "leave the service on after the command")
-	dev := flag.Bool("dev", false, "use the development build, app.pinky.companion.dev")
+	dev := flag.Bool("dev", false, "use the development build, app.superman.companion.dev")
 	flag.Usage = func() { fmt.Fprintln(os.Stderr, usage) }
 	flag.Parse()
 	if *serial == "" || flag.NArg() == 0 {

@@ -56,9 +56,9 @@ func TestAppChangeRefuses(t *testing.T) {
 		app  screen.App
 		rule string
 	}{
-		{screen.App{ID: "app.pinky.companion", Name: "Superman"}, RuleSupermanApps},
-		{screen.App{ID: "app.pinky.companion.dev"}, RuleSupermanApps},
-		{screen.App{ID: "app.pinky.companion@10"}, RuleSupermanApps},
+		{screen.App{ID: "app.superman.companion", Name: "Superman"}, RuleSupermanApps},
+		{screen.App{ID: "app.superman.companion.dev"}, RuleSupermanApps},
+		{screen.App{ID: "app.superman.companion@10"}, RuleSupermanApps},
 		{screen.App{ID: "com.diygod.WebDriverAgentRunner.xctrunner", Name: "WebDriverAgentRunner-Runner"}, RuleSupermanApps},
 		{screen.App{ID: "cc.diygod.iphoneuse.wda.xctrunner", Name: "Superman Helper"}, RuleSupermanApps},
 		{launcher, RuleSystemApps},
@@ -168,7 +168,7 @@ func TestAppChangeReadOnlyDevBuild(t *testing.T) {
 		app  screen.App
 		rule string
 	}{
-		{screen.App{ID: "app.pinky.companion.dev", Name: "Superman"}, RuleSupermanApps},
+		{screen.App{ID: "app.superman.companion.dev", Name: "Superman"}, RuleSupermanApps},
 		{screen.App{ID: "com.example.UITests.xctrunner"}, RuleSupermanApps},
 		{launcher, RuleSystemApps},
 		{chase, RuleFinance},
@@ -257,15 +257,15 @@ func TestAppChangeRulesAndAlwaysAllow(t *testing.T) {
 
 func TestIsSupermanApp(t *testing.T) {
 	for id, want := range map[string]bool{
-		"app.pinky.companion":                         true,
-		"app.pinky.companion.dev":                     true,
+		"app.superman.companion":                         true,
+		"app.superman.companion.dev":                     true,
 		"com.facebook.WebDriverAgentRunner.xctrunner": true,
 		// Superman Helper keeps whatever id it was installed with.
 		"cc.diygod.iphoneuse.wda.xctrunner":                  true,
 		"superman.ABCDE12345.WebDriverAgentRunner.xctrunner": true,
 		"com.example.helper.XCTRunner":                       true,
 		"com.example.UITests.xctrunner":                      true,
-		"app.pinky.companionx":                               false,
+		"app.superman.companionx":                               false,
 		"com.dinely.app":                                     false,
 		"com.example.xctrunner.app":                          false,
 	} {

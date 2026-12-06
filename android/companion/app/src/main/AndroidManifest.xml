@@ -58,7 +58,7 @@
         android:theme="@style/Theme.Superman">
 
         <!-- The debug page, for Superman's device tests: no launcher entry
-             (am start -n <package>/app.pinky.companion.MainActivity). Its
+             (am start -n <package>/app.superman.companion.MainActivity). Its
              own process, like any app Superman reads: the accessibility cache
              does not refresh windows of the service's own process. -->
         <activity

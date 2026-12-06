@@ -254,7 +254,7 @@ func isLogcatHeader(line string) bool {
 }
 
 // serviceName is the service's class without its package, as a
-// ServiceRecord names it ("app.pinky.companion/.SupermanAccessibilityService").
+// ServiceRecord names it ("app.superman.companion/.SupermanAccessibilityService").
 var serviceName = ServiceClass[strings.LastIndex(ServiceClass, ".")+1:]
 
 func atoi(s string) int {
