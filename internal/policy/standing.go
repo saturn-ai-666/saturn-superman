@@ -9,7 +9,8 @@ import (
 
 // Some approvals do not come from the rules but from the gateway itself:
 // changing a phone's settings (RulePhoneSettings), reading an app's logs
-// (RuleAppLogs) and installing an app from the computer (RuleInstall).
+// (RuleAppLogs), reading network traffic (RuleNetworkTraffic) and installing
+// an app from the computer (RuleInstall).
 // Their Always allow is an Exemption too, kept with the others under
 // always_allow and listed in Settings › Safety, but it names the agent
 // and the phone it is for (Exemption.Agent and Device); for App logs the
@@ -23,9 +24,13 @@ import (
 // light or dark, location, language) asks under.
 const RulePhoneSettings = "Phone settings"
 
+// RuleNetworkTraffic is the rule for reading a phone's captured network
+// traffic. Its standing answer is kept per agent and phone.
+const RuleNetworkTraffic = "Network traffic"
+
 // Grant is whom and what a standing Always allow is for.
 type Grant struct {
-	Rule       string // RulePhoneSettings, RuleAppLogs or RuleInstall
+	Rule       string // RulePhoneSettings, RuleAppLogs, RuleNetworkTraffic or RuleInstall
 	Agent      string // the agent's name
 	Device     string // the phone's id
 	DeviceName string // how Settings names the phone; KeepStanding only
@@ -42,7 +47,7 @@ type Grant struct {
 // standingRule reports whether a rule's Always allow is kept per agent
 // and phone.
 func standingRule(rule string) bool {
-	return rule == RulePhoneSettings || rule == RuleAppLogs || rule == RuleInstall
+	return rule == RulePhoneSettings || rule == RuleAppLogs || rule == RuleNetworkTraffic || rule == RuleInstall
 }
 
 // standing reports whether an exemption is a per-agent and per-phone
@@ -54,8 +59,7 @@ func (x Exemption) standing() bool { return x.Device != "" }
 func checkStanding(x Exemption) error {
 	switch {
 	case !standingRule(x.Rule):
-		return fmt.Errorf("always_allow %q names a device: only %q, %q and %q answers name an agent and a device",
-			x.Rule, RulePhoneSettings, RuleAppLogs, RuleInstall)
+		return fmt.Errorf("always_allow %q names a device: only standing rules may name an agent and a device", x.Rule)
 	case x.Agent == "":
 		return fmt.Errorf("always_allow %q names a device but no agent", x.Rule)
 	case len(x.With) > 0:
@@ -114,8 +118,8 @@ func (e *Engine) CanKeepStanding(g Grant) bool {
 }
 
 // KeepStanding keeps an Always allow for an agent on a device (for
-// RuleAppLogs in an app, for RuleInstall for an app and a signer), and
-// saves the rules file. ErrNotExemptable means it cannot be kept; the
+// RuleAppLogs in an app, RuleNetworkTraffic for a phone, or RuleInstall for
+// an app and a signer), and saves the rules file. ErrNotExemptable means it cannot be kept; the
 // engine applies it even when saving fails, but not while rules.yaml has
 // an edit that cannot be used, which it returns (FileError).
 func (e *Engine) KeepStanding(g Grant) (Exemption, error) {

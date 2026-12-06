@@ -34,7 +34,7 @@ type Exemption struct {
 	App     string `yaml:"app,omitempty"`
 	AppName string `yaml:"app_name,omitempty"`
 	// Agent and Device are set on an answer to one of the gateway's own
-	// approvals (RulePhoneSettings, RuleAppLogs, RuleInstall; see
+	// approvals (RulePhoneSettings, RuleAppLogs, RuleNetworkTraffic, RuleInstall; see
 	// standing.go): the agent's name and the phone's id it is for, with
 	// DeviceName how Settings names the phone. The engine never lifts asks
 	// with one.

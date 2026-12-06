@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/saturn-ai-666/saturn-superman/internal/approval"
+	"github.com/saturn-ai-666/saturn-superman/internal/policy"
 	"github.com/saturn-ai-666/saturn-superman/internal/screen"
 	"github.com/saturn-ai-666/saturn-superman/internal/traffic"
 )
@@ -44,10 +45,10 @@ func (g *Gateway) TestStudioObserve(ctx context.Context, deviceID string) (*scre
 //     listen for the phone, and only while its task runs.
 //   - Never for watch-only agents. Read-only agents may read: reading
 //     changes nothing.
-//   - The first read in a task asks the person (rule "Network traffic");
-//     "Allow for this task" covers the rest of the task. The first read of
-//     a request's bodies asks once more (or the first ask covers bodies
-//     when it is the first read). There is no Always allow.
+//   - The first read in a task asks the person once (rule "Network traffic");
+//     the approval covers request metadata and redacted request/response
+//     bodies for the rest of the task; Always allow can persist it per agent
+//     and phone.
 //   - Hosts of banking, payment, brokerage and password-manager services
 //     (traffic.BlockedHosts) and the hosts the person adds per phone
 //     (SetTrafficBlocklist) are never decrypted: Superman keeps only their
@@ -63,7 +64,7 @@ func (g *Gateway) TestStudioObserve(ctx context.Context, deviceID string) (*scre
 
 // RuleTraffic is the rule a read of a phone's network traffic asks under,
 // and the rule a refused read names.
-const RuleTraffic = "Network traffic"
+const RuleTraffic = policy.RuleNetworkTraffic
 
 // TrafficPlugins returns the native addon registry used by the live proxy.
 // Local desktop integrations can register deterministic observers or request
@@ -609,7 +610,7 @@ func (g *Gateway) SetTraffic(deviceID string, on bool) error {
 		delete(g.trafficInsecureTLS, d.id)
 		delete(g.trafficRoute, d.id)
 		if l := d.lease; l != nil {
-			l.trafficGranted, l.trafficBodiesGranted = false, false
+			l.trafficGranted = false
 		}
 		g.dropTraffic(d.id)
 	}
@@ -772,7 +773,7 @@ func (s *Session) Traffic(ctx context.Context, req TrafficRequest) *Result {
 	if len(listening) == 0 && !routed && len(g.cap.store.Requests(traffic.Query{Device: d.id, From: from, To: now})) == 0 {
 		return record("Failed: "+what, errResult(ErrUnsupported, "%s", notListening(phone, problem, failAt)))
 	}
-	if res := g.askForTraffic(ctx, l, req.Call, phone, args, strings.TrimSpace(req.ID) != "" && req.Bodies); res != nil {
+	if res := g.askForTraffic(ctx, l, req.Call, phone, args); res != nil {
 		return g.finish(l, res)
 	}
 	reqs := g.cap.store.Requests(traffic.Query{Device: d.id, From: from, To: now})
@@ -815,28 +816,19 @@ func (s *Session) Traffic(ctx context.Context, req TrafficRequest) *Result {
 	return record(fmt.Sprintf("Read %s of %s", count(n, "network request"), phone), res)
 }
 
-// askForTraffic asks the person before an agent reads the phone's network
-// traffic, once per task, and once more before it reads bodies (a
-// request's bodies hold what the person typed and what apps show them).
-// It returns nil once allowed.
-func (g *Gateway) askForTraffic(ctx context.Context, l *lease, c Call, phone, args string, bodies bool) *Result {
+// askForTraffic asks once before an agent reads the phone's network traffic.
+// The task-level answer covers the redacted request/response bodies too, so
+// later phone_traffic calls do not reopen an approval card.
+func (g *Gateway) askForTraffic(ctx context.Context, l *lease, c Call, phone, args string) *Result {
 	g.mu.Lock()
-	granted, bodiesGranted := l.trafficGranted, l.trafficBodiesGranted
+	granted := l.trafficGranted
 	g.mu.Unlock()
-	if granted && (!bodies || bodiesGranted) {
+	if granted || g.standingAllowed(l, RuleTraffic, screen.App{}) {
 		return nil
 	}
 	s := l.session
 	key := l.dev.id
-	title := fmt.Sprintf("Read the network traffic of %s?", phone)
-	switch {
-	case bodies && granted:
-		key += "|bodies"
-		title = fmt.Sprintf("Read the request and response bodies in the network traffic of %s?", phone)
-	case bodies:
-		key += "|bodies"
-		title = fmt.Sprintf("Read the network traffic of %s with request and response bodies?", phone)
-	}
+	title := fmt.Sprintf("Read the network traffic of %s, including request and response bodies?", phone)
 	b := approval.Binding{Session: s.id, Device: l.dev.id, Lease: l.id, Tool: "phone_traffic", Args: digest(key)}
 	id := c.ApprovalID
 	if id != "" {
@@ -854,7 +846,8 @@ func (g *Gateway) askForTraffic(ctx context.Context, l *lease, c Call, phone, ar
 			detail = s.agent.Name + " · " + i
 		}
 		info = g.approvals.Open(approval.Request{Kind: approval.KindAction, Binding: b, Rule: RuleTraffic, Title: title,
-			Detail: detail, Agent: s.agent.Name, TaskID: l.task.id, DeviceName: l.dev.name()})
+			Detail: detail, Agent: s.agent.Name, TaskID: l.task.id, DeviceName: l.dev.name(),
+			Data: &standingAsk{rule: RuleTraffic, agent: s.agent.Name, device: l.dev.id, deviceName: l.dev.name()}})
 		if res := g.afterOpen(l, info); res != nil {
 			return res
 		}
@@ -879,10 +872,7 @@ func (g *Gateway) askForTraffic(ctx context.Context, l *lease, c Call, phone, ar
 	g.recordDecision(info, out)
 	if !out.Decision.Allows() {
 		g.closeStep(info.ID, string(StatusDenied), out.Waited)
-		msg := fmt.Sprintf("The person did not allow reading the network traffic of %s.", phone)
-		if bodies {
-			msg = fmt.Sprintf("The person did not allow reading request and response bodies from the network traffic of %s.", phone)
-		}
+		msg := fmt.Sprintf("The person did not allow reading the network traffic of %s, including request and response bodies.", phone)
 		return &Result{Status: StatusDenied, Rule: RuleTraffic, Note: denyNote(out), Message: msg}
 	}
 	g.closeStep(info.ID, "allowed", out.Waited)
@@ -891,9 +881,6 @@ func (g *Gateway) askForTraffic(ctx context.Context, l *lease, c Call, phone, ar
 		// Turning the switch off meanwhile takes it back (SetTraffic).
 		on := g.trafficOn[l.dev.id]
 		l.trafficGranted = on
-		if bodies {
-			l.trafficBodiesGranted = on
-		}
 		g.mu.Unlock()
 	}
 	return nil

@@ -244,8 +244,9 @@ func TestPhoneTraffic(t *testing.T) {
 	if res := s.Traffic(ctx, TrafficRequest{ID: "1"}); res.Status != StatusSettled || strings.Contains(res.Log, "hunter2") || strings.Contains(res.Log, "amy") {
 		t.Fatalf("headers only: %+v", res)
 	}
-	// The first read of bodies asks once more.
-	res = bodiesApproved(t, g, s, TrafficRequest{ID: "1", Bodies: true})
+	// The task's first network approval also covers bodies.
+	res = s.Traffic(ctx, TrafficRequest{ID: "1", Bodies: true})
+	mustStatus(t, res, StatusSettled)
 	for _, want := range []string{"Authorization: [redacted]", "Content-Type: application/json",
 		`{"password":"[redacted]","user":"amy"}`, `{"code":0,"name":"Amy","token":"[redacted]"}`} {
 		if !strings.Contains(res.Log, want) {
@@ -301,7 +302,7 @@ func TestPhoneTraffic(t *testing.T) {
 	}
 	if texts[0] != "Blocked by “Network traffic”: read the network traffic of Pixel 9" ||
 		!contains(texts, "Read 2 network requests of Pixel 9") || !contains(texts, "Read network request 1 of Pixel 9") ||
-		!contains(texts, "Waiting for you: Read the request and response bodies in the network traffic of Pixel 9") {
+		!contains(texts, "Waiting for you: Read the network traffic of Pixel 9, including request and response bodies") {
 		t.Fatalf("steps %q", texts)
 	}
 
@@ -326,23 +327,6 @@ func TestPhoneTraffic(t *testing.T) {
 	}
 }
 
-// bodiesApproved reads bodies, allowing them for the task when asked.
-func bodiesApproved(t *testing.T, g *Gateway, s *Session, req TrafficRequest) *Result {
-	t.Helper()
-	done := make(chan *Result, 1)
-	go func() { done <- s.Traffic(context.Background(), req) }()
-	n := waitNeedKind(t, g, NeedApproval)
-	if n.Rule != RuleTraffic || n.Title != "Read the request and response bodies in the network traffic of Pixel 9?" || !n.AllowTask || n.AlwaysAllow {
-		t.Fatalf("approval %+v", n)
-	}
-	if err := g.Decide(n.ID, AllowTask, ""); err != nil {
-		t.Fatal(err)
-	}
-	res := <-done
-	mustStatus(t, res, StatusSettled)
-	return res
-}
-
 // A first read that asks for bodies asks once, for both.
 func TestTrafficFirstReadWithBodies(t *testing.T) {
 	ctx := context.Background()
@@ -365,14 +349,17 @@ func TestTrafficFirstReadWithBodies(t *testing.T) {
 	done := make(chan *Result, 1)
 	go func() { done <- s.Traffic(ctx, TrafficRequest{ID: "1", Bodies: true}) }()
 	n := waitNeedKind(t, g, NeedApproval)
-	if n.Title != "Read the network traffic of Pixel 9 with request and response bodies?" {
+	if n.Title != "Read the network traffic of Pixel 9, including request and response bodies?" {
 		t.Fatalf("approval %+v", n)
 	}
-	if err := g.Decide(n.ID, AllowTask, ""); err != nil {
+	if err := g.Decide(n.ID, AllowAlways, ""); err != nil {
 		t.Fatal(err)
 	}
 	if res := <-done; res.Status != StatusSettled || !strings.Contains(res.Log, "Response body:\nok") {
 		t.Fatalf("bodies: %+v", res)
+	}
+	if xs := g.Exemptions(); len(xs) != 1 || xs[0].Rule != RuleTraffic || xs[0].Agent != agent.Name || xs[0].DeviceID != "pixel" {
+		t.Fatalf("network exemption: %+v", xs)
 	}
 	mustStatus(t, s.Traffic(ctx, TrafficRequest{}), StatusSettled)
 	if len(g.Needs()) != 0 {
@@ -492,7 +479,7 @@ func waitApproved(t *testing.T, g *Gateway, s *Session, req TrafficRequest) *Res
 	done := make(chan *Result, 1)
 	go func() { done <- s.Traffic(context.Background(), req) }()
 	n := waitNeedKind(t, g, NeedApproval)
-	if n.Rule != RuleTraffic || n.Title != "Read the network traffic of Pixel 9?" || !n.AllowTask || n.AlwaysAllow {
+	if n.Rule != RuleTraffic || n.Title != "Read the network traffic of Pixel 9, including request and response bodies?" || !n.AllowTask || !n.AlwaysAllow {
 		t.Fatalf("approval %+v", n)
 	}
 	if err := g.Decide(n.ID, Deny, ""); err != nil {

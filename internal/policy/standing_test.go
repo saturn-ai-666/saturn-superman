@@ -162,6 +162,26 @@ func TestStandingInTheRulesFile(t *testing.T) {
 	}
 }
 
+func TestNetworkTrafficStandingPersists(t *testing.T) {
+	dir := t.TempDir()
+	rules, apps := filepath.Join(dir, "rules.yaml"), filepath.Join(dir, "apps.yaml")
+	e, err := Load(rules, apps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := Grant{Rule: RuleNetworkTraffic, Agent: "Claude Code", Device: "pixel", DeviceName: "Pixel 9"}
+	if !e.CanKeepStanding(grant) {
+		t.Fatal("network traffic is not persistable")
+	}
+	if _, err := e.KeepStanding(grant); err != nil {
+		t.Fatal(err)
+	}
+	e, err = Load(rules, apps)
+	if err != nil || !e.Standing(grant) {
+		t.Fatalf("network traffic standing after reload: %v", err)
+	}
+}
+
 // Always allow on installing from the computer holds for one agent on one
 // phone, for one app id signed by one signer: another signer, another id
 // (even with the same name) or another agent or phone still asks, and the
