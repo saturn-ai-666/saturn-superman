@@ -138,7 +138,7 @@ jobs:
 
       - name: Smoke run with fake phones
         shell: bash
-        run: scripts/smoke.sh build/smoke
+        run: bash scripts/smoke.sh build/smoke
 
       - name: Package for Linux and Windows
         if: runner.os == 'Linux'
