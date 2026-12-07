@@ -374,6 +374,7 @@ func (a *app) settingsPhones(c *mg.Context) {
 	p := pal(c)
 	settingsTitle(c, locales.SettingsSectionPhones(), locales.SettingsPhonesIntro())
 	mg.Column(c).Gap(sp4).Label(locales.SettingsSectionPhones()).Children(func() {
+		a.trafficCertificateExport(c)
 		if len(a.devices) == 0 {
 			group(c).Children(func() {
 				groupRow(c, mg.Row(c).AlignItems(mg.Center), true).Children(func() {

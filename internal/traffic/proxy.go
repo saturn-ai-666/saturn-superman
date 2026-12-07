@@ -67,6 +67,10 @@ type Proxy struct {
 	// serves only the setup files (ListenSetup). It is asked for each
 	// connection and each request on it. nil takes none.
 	Client func(addr netip.Addr, setup bool) (device string, ok bool)
+	// ListenerClient, when set, replaces Client for explicit proxy listeners.
+	ListenerClient func(listener string, addr netip.Addr, setup bool) (device string, ok bool)
+	// AllowSetupRequest optionally restricts requests on the setup listener.
+	AllowSetupRequest func(listener string, addr netip.Addr, req *http.Request) bool
 	// Record says whether to keep a phone's requests now: false while the
 	// person holds the phone. The requests still go through. nil keeps all.
 	Record func(device string) bool
@@ -450,22 +454,29 @@ func (p *Proxy) refusedLog(why string, from netip.Addr) {
 
 // conn is who a connection came from.
 type conn struct {
-	device string
-	client netip.Addr
-	setup  bool // it came to a setup listener
-	tls    *tls.ConnectionState
+	device   string
+	client   netip.Addr
+	listener string
+	setup    bool // it came to a setup listener
+	tls      *tls.ConnectionState
 }
 
 // take says whether the proxy takes a connection from addr now.
 func (p *Proxy) take(addr netip.Addr, setup bool) (conn, bool) {
+	return p.takeAt("", addr, setup)
+}
+
+func (p *Proxy) takeAt(listener string, addr netip.Addr, setup bool) (conn, bool) {
 	var dev string
 	var ok bool
-	if !setup && p.TransparentClient != nil {
+	if p.ListenerClient != nil && listener != "" {
+		dev, ok = p.ListenerClient(listener, addr.Unmap(), setup)
+	} else if !setup && p.TransparentClient != nil {
 		dev, ok = p.TransparentClient(addr.Unmap())
 	} else if p.Client != nil {
 		dev, ok = p.Client(addr.Unmap(), setup)
 	}
-	return conn{device: dev, client: addr.Unmap(), setup: setup}, ok
+	return conn{device: dev, client: addr.Unmap(), listener: listener, setup: setup}, ok
 }
 
 // idleConn closes a phone's connection that sends nothing for idleTimeout:
@@ -543,7 +554,7 @@ func (p *Proxy) serve(c net.Conn, at string) {
 	if setupOnly {
 		pac = setupFor
 	}
-	cx, ok := p.take(remoteAddr(c), setupOnly)
+	cx, ok := p.takeAt(at, remoteAddr(c), setupOnly)
 	if !ok {
 		p.refusedLog("not a phone Superman captures now", remoteAddr(c))
 		return
@@ -559,13 +570,17 @@ func (p *Proxy) serve(c net.Conn, at string) {
 			}
 			return
 		}
-		if _, ok := p.take(cx.client, setupOnly); !ok {
+		if current, ok := p.takeAt(cx.listener, cx.client, setupOnly); !ok || current.device != cx.device {
 			return
 		}
 		switch {
 		case setupOnly && (req.Method == http.MethodConnect || (req.URL.IsAbs() && !p.isSelf(hostPort(req.URL.Host, "80")))):
 			// Outside a task this address hands out the setup files only.
 			writeError(c, http.StatusForbidden, "Superman's proxy runs only during an agent's task; this address serves only Superman's setup files.")
+			return
+		case setupOnly && p.AllowSetupRequest != nil && !p.AllowSetupRequest(at, cx.client, req):
+			p.refusedLog("setup request not authorized", cx.client)
+			writeError(c, http.StatusForbidden, "Open the certificate link shown in Superman's phone settings.")
 			return
 		case req.Method == http.MethodConnect:
 			p.connect(ic, br, req, cx)
@@ -1757,7 +1772,7 @@ func (p *Proxy) connect(c *idleConn, br *bufio.Reader, req *http.Request, cx con
 			}
 			return
 		}
-		if _, ok := p.take(cx.client, cx.setup); !ok {
+		if current, ok := p.takeAt(cx.listener, cx.client, cx.setup); !ok || current.device != cx.device {
 			return
 		}
 		served++

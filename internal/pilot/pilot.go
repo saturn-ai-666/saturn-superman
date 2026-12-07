@@ -28,6 +28,7 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/saturn-ai-666/saturn-superman/internal/gateway"
 	"github.com/saturn-ai-666/saturn-superman/internal/mcp"
 	"github.com/saturn-ai-666/saturn-superman/internal/screen"
 	"github.com/saturn-ai-666/saturn-superman/internal/secret"
@@ -161,14 +162,15 @@ const (
 
 // Status is a task of Superman's own agent, running or ended.
 type Status struct {
-	Device  string // the phone's device id
-	Task    string // the person's words
-	Config  Config
-	Started time.Time
-	Ended   time.Time // zero while it runs
-	End     End
-	Summary string
-	Steps   int
+	Device     string // the phone's device id
+	Task       string // the person's words
+	Config     Config
+	Started    time.Time
+	Ended      time.Time // zero while it runs
+	End        End
+	Summary    string
+	ReportPath string
+	Steps      int
 	// Cost is in US dollars, zero when the model's prices are unknown;
 	// Tokens counts every token sent and received.
 	Cost   float64
@@ -613,6 +615,7 @@ func (r *Runner) continueRunLocked(ru *run, text, from string, quotes []string) 
 	ru.base = ru.st
 	ru.st.Worked += max(0, ru.st.Ended.Sub(ru.st.Resumed))
 	ru.st.Ended, ru.st.End, ru.st.Summary, ru.st.Continuable = time.Time{}, Running, "", false
+	ru.st.ReportPath = ""
 	ru.st.Continues++
 	ru.st.Resumed = now
 	ru.attendLocked()
@@ -1222,7 +1225,17 @@ func (ru *run) finish(ctx context.Context, cs *sdk.ClientSession, c call) (End, 
 		met, _ := c.args[conditionMet].(bool)
 		ru.update(func(s *Status) { s.Met = &met })
 	}
-	res := ru.call(ctx, cs, "phone_release", map[string]any{"outcome": string(end), "summary": summary})
+	testReport, _ := c.args["test_report"].(bool)
+	findings, _ := c.args["findings"].([]any)
+	args := map[string]any{"outcome": string(end), "summary": summary}
+	if testReport || len(findings) > 0 || gateway.IsTestTask(ru.status().Task) {
+		summary = gateway.TestSummary(summary)
+		args["summary"], args["test_report"] = summary, true
+		if len(findings) > 0 {
+			args["findings"] = findings[:min(len(findings), 80)]
+		}
+	}
+	res := ru.releaseReport(ctx, cs, args)
 	if ctx.Err() != nil || res.status == "stopped" {
 		return ru.stoppedEnd()
 	}
@@ -1242,8 +1255,16 @@ func (ru *run) end(cs *sdk.ClientSession, end End, summary string) (End, string)
 	// A context of its own: the task's may be cancelled by now.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	ru.call(ctx, cs, "phone_release", map[string]any{"outcome": "failed", "summary": ru.r.opt.Describe(st)})
+	ru.releaseReport(ctx, cs, map[string]any{"outcome": "failed", "summary": ru.r.opt.Describe(st)})
 	return end, summary
+}
+
+func (ru *run) releaseReport(ctx context.Context, cs *sdk.ClientSession, args map[string]any) phoneResult {
+	res := ru.call(ctx, cs, "phone_release", args)
+	if res.reportPath != "" {
+		ru.update(func(status *Status) { status.ReportPath = res.reportPath })
+	}
+	return res
 }
 
 // limit reports the limit the task has reached, if any.
@@ -1292,6 +1313,7 @@ type phoneResult struct {
 	isError    bool
 	status     string // settled, approval_pending, …, or the error's code
 	approvalID string
+	reportPath string
 }
 
 // message is what a result says after its status line.
@@ -1360,6 +1382,7 @@ func parse(res *sdk.CallToolResult) phoneResult {
 	}
 	p.text = strings.Join(texts, "\n")
 	p.isError = res.IsError
+	p.reportPath, _ = res.Meta["superman/report_path"].(string)
 	first, _, _ := strings.Cut(p.text, "\n")
 	parts := strings.Split(first, " · ")
 	p.status = strings.TrimSpace(parts[0])

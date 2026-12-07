@@ -44,7 +44,16 @@ type downloadLink struct {
 // the files it saved when the agent is on another computer.
 func (s *Server) result(req *sdk.CallToolRequest, remote bool, res *gateway.Result) *sdk.CallToolResult {
 	if !remote || len(res.Saved) == 0 {
-		return render(res)
+		result := render(res)
+		if !remote {
+			for _, file := range res.Saved {
+				if strings.HasSuffix(file.Name, ".html") {
+					result.Meta = sdk.Meta{"superman/report_path": file.Path}
+					break
+				}
+			}
+		}
+		return result
 	}
 	base, where := "", " at the address you reach Superman's /mcp at"
 	if req != nil && req.Extra != nil {

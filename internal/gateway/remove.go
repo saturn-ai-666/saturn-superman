@@ -148,6 +148,7 @@ func (g *Gateway) dropSettingsLocked(id string) {
 	delete(g.trafficMonitor, id)
 	delete(g.trafficInsecureTLS, id)
 	delete(g.trafficRoute, id)
+	g.forgetTrafficManualClient(id)
 	g.dropTraffic(id)
 	g.cap.mu.Lock()
 	delete(g.cap.blocked, id)

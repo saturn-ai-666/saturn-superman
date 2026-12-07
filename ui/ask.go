@@ -533,6 +533,9 @@ func (a *app) askEnded(c *mg.Context, s pilot.Status) {
 		default:
 			mg.Text(c, reason).FontSize(fsSmall).LineHeight(1.4).Selectable()
 		}
+		if s.ReportPath != "" && button(c, locales.OpenHTMLReport(), btnOpt{small: true}).Clicked() {
+			a.showReportFile(s.ReportPath)
+		}
 		mg.Text(c, usageText(s, c.Now())).FontSize(fsCaption).TextColor(p.ink3).FontFeatures("tnum")
 		if s.By != "" {
 			mg.Text(c, locales.AskByAgent(s.By)).FontSize(fsCaption).TextColor(p.ink3)

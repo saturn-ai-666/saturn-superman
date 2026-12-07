@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -358,6 +359,33 @@ func TestDoneTask(t *testing.T) {
 	msgs, _ := reqs[1].body["messages"].([]any)
 	if len(msgs) != 3 || fmt.Sprint(msgs[0]) != fmt.Sprint(b["messages"].([]any)[0]) || !strings.Contains(fmt.Sprint(msgs[1]), "Opening Dinely.") {
 		t.Fatalf("second request's messages: %v", msgs)
+	}
+}
+
+func TestTestTaskWritesStaticReportInsteadOfHTMLSummary(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarness(t, func(options *gateway.Options) { options.DataDir = dir })
+	h.api.turns = []func(string, *http.Request) any{
+		func(_ string, _ *http.Request) any {
+			return message("tool_use", 1000, use("t1", "phone_launch", map[string]any{"app": "Dinely"}))
+		},
+		func(_ string, _ *http.Request) any {
+			return message("tool_use", 1000, use("t2", "finish", map[string]any{
+				"outcome": "done", "summary": "Opened the app.\n```html\n<h1>Model HTML</h1>\n```", "test_report": true,
+				"findings": []map[string]any{{"field": "Launch", "observed": "Dinely opened", "expected": "Dinely opened", "verdict": "pass"}},
+			}))
+		},
+	}
+	status := h.run(t, Config{}, "Test the app launch")
+	if status.End != Done || status.Summary != "Opened the app." || status.ReportPath == "" {
+		t.Fatalf("unexpected result: %+v", status)
+	}
+	report, err := os.ReadFile(status.ReportPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page := string(report); !strings.HasPrefix(page, "<!doctype html>") || !strings.Contains(page, "Dinely opened") || strings.Contains(page, "Model HTML") {
+		t.Fatalf("unexpected report: %s", report)
 	}
 }
 

@@ -2,10 +2,12 @@ package gateway
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"path/filepath"
 	"runtime"
@@ -22,14 +24,16 @@ import (
 // Superman's own traffic capture (docs/notes/traffic-capture.md): one HTTP
 // proxy on the computer (traffic.Proxy), only on the address a phone whose
 // Read network traffic switch is on reaches, and taking connections only
-// from that phone's own addresses. It listens at two ports there:
+// from that phone's own addresses. A single iPhone without a reachable
+// address can register its source address by opening its certificate link.
+// The registration is reused on the same desktop interface after a restart.
+// It listens at two ports:
 //
 //   - The setup port (TrafficPort+1), whenever the switch is on: it hands
 //     out the certificate and a PAC file naming the proxy port, and
 //     proxies nothing.
-//   - The proxy port (TrafficPort), while a phone has a task or the owner has
-//     enabled its local monitor. The monitor keeps the desktop panel useful
-//     when the person operates the phone by hand.
+//   - The proxy port (TrafficPort), whenever an iPhone has capture enabled
+//     and is connected, or when another phone has a task or local monitor.
 //
 // What it sees stays in memory (traffic.Store) and is dropped when the task
 // ends unless the local monitor is on. Hosts on the blocklist (traffic.BlockedHosts and the
@@ -91,24 +95,34 @@ type captureState struct {
 	// syncMu makes sync passes take turns.
 	syncMu sync.Mutex
 
-	mu          sync.Mutex
-	ca          *traffic.CA
-	proxy       *traffic.Proxy
-	http3       *traffic.HTTP3Proxy
-	transparent traffic.TransparentAdapter
-	caErr       error
-	clients     map[netip.Addr]string // the switched-on phones' addresses, to their ids: for the setup files
-	tasks       map[netip.Addr]string // those of the phones whose task runs: for the proxy
-	routed      string                // the phone that reaches the proxy over adb reverse, at 127.0.0.1
-	listen      map[string][]string   // by phone: the proxy's addresses it uses during tasks
-	setupAt     map[string][]string   // by phone: the setup listeners' addresses
-	problem     map[string]string     // by phone: why nothing listens for it
-	failAt      map[string]string     // by phone: the address it could not listen at, for TrafficListenFailed
-	hidden      map[string]int        // by phone: requests left out while the person held it
-	blocked     map[string][]string   // by phone: the hosts the person blocked
-	routes      map[string]liveRoute  // routes made in this run
-	pending     []history.TrafficRoute
-	addrs       map[string]addrSeen
+	mu            sync.Mutex
+	ca            *traffic.CA
+	proxy         *traffic.Proxy
+	http3         *traffic.HTTP3Proxy
+	transparent   traffic.TransparentAdapter
+	caErr         error
+	clients       map[netip.Addr]string // the switched-on phones' addresses, to their ids: for the setup files
+	tasks         map[netip.Addr]string // those of the phones whose task runs: for the proxy
+	manual        *manualProxy
+	manualClients map[string]history.TrafficManualClient
+	routed        string                  // the phone that reaches the proxy over adb reverse, at 127.0.0.1
+	listen        map[string][]string     // by phone: the proxy's addresses it uses during tasks
+	setupAt       map[string][]string     // by phone: the setup listeners' addresses
+	certAt        map[string]netip.Prefix // setup listeners and their optional iPhone certificate-link subnet
+	certKey       string
+	problem       map[string]string    // by phone: why nothing listens for it
+	failAt        map[string]string    // by phone: the address it could not listen at, for TrafficListenFailed
+	hidden        map[string]int       // by phone: requests left out while the person held it
+	blocked       map[string][]string  // by phone: the hosts the person blocked
+	routes        map[string]liveRoute // routes made in this run
+	pending       []history.TrafficRoute
+	addrs         map[string]addrSeen
+}
+
+type manualProxy struct {
+	device               string
+	prefix               netip.Prefix
+	setupAddr, proxyAddr string
 }
 
 type liveRoute struct {
@@ -135,6 +149,8 @@ func (g *Gateway) initCapture() {
 	g.cap.tasks = map[netip.Addr]string{}
 	g.cap.listen = map[string][]string{}
 	g.cap.setupAt = map[string][]string{}
+	g.cap.manualClients = map[string]history.TrafficManualClient{}
+	g.cap.certKey = rand.Text()
 	g.cap.problem = map[string]string{}
 	g.cap.failAt = map[string]string{}
 	g.cap.hidden = map[string]int{}
@@ -152,6 +168,11 @@ func (g *Gateway) initCapture() {
 			g.cap.blocked = bl
 		} else {
 			g.log.Warn("history: traffic blocklists", "err", err)
+		}
+		if clients, err := g.store.TrafficManualClients(context.Background()); err == nil {
+			g.cap.manualClients = clients
+		} else {
+			g.log.Warn("history: manual proxy clients", "err", err)
 		}
 	}
 }
@@ -239,12 +260,25 @@ func (g *Gateway) proxyLocked() (*traffic.Proxy, error) {
 		}
 		c.ca, c.caErr = ca, nil
 	}
-	c.proxy = &traffic.Proxy{CA: c.ca, Store: c.store, Plugins: c.plugins, Events: c.events, Client: g.trafficClient, Record: g.recordTraffic, Now: stamp,
+	c.proxy = &traffic.Proxy{CA: c.ca, Store: c.store, Plugins: c.plugins, Events: c.events, Client: g.trafficClient, ListenerClient: g.trafficListenerClient,
+		AllowSetupRequest: g.allowTrafficSetupRequest, Record: g.recordTraffic, Now: stamp,
 		Blocked: g.trafficBlocked, AllowInvalidTLS: g.TrafficAllowInvalidTLS,
 		TLSClientConfig: g.opt.TrafficTLSClientConfig,
 		UpstreamProxy:   g.opt.TrafficUpstreamProxy,
 		Transport:       g.opt.TrafficTransport, Dial: g.opt.TrafficDial, Log: g.log}
 	return c.proxy, nil
+}
+
+func (g *Gateway) TrafficCertificateProfile() ([]byte, error) {
+	g.cap.syncMu.Lock()
+	defer g.cap.syncMu.Unlock()
+	g.cap.mu.Lock()
+	proxy, err := g.proxyLocked()
+	g.cap.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return proxy.CA.IOSProfile()
 }
 
 // trafficBlocked is the proxy's Blocked: the built-in list and the hosts
@@ -275,14 +309,100 @@ func (g *Gateway) trafficClient(addr netip.Addr, setup bool) (string, bool) {
 	return "", false
 }
 
-// recordTraffic is the proxy's Record: a task or locally monitored phone's
-// requests are kept. During an agent handoff, requests made while the person
-// holds the phone remain excluded.
+func (g *Gateway) trafficListenerClient(listener string, addr netip.Addr, setup bool) (string, bool) {
+	g.cap.mu.Lock()
+	manual := g.cap.manual
+	if manual != nil {
+		id := manual.device
+		switch {
+		case setup && listener == manual.setupAddr:
+			ok := addr.Is4() && addr.IsPrivate()
+			g.cap.mu.Unlock()
+			return id, ok
+		case !setup && listener == manual.proxyAddr:
+			client := g.cap.manualClients[id]
+			ok := client.LAN == manual.prefix && addr.IsValid() && addr == client.Addr
+			g.cap.mu.Unlock()
+			return id, ok
+		}
+	}
+	if setup {
+		if id, ok := g.cap.clients[addr]; ok {
+			g.cap.mu.Unlock()
+			return id, true
+		}
+		prefix, active := g.cap.certAt[listener]
+		g.cap.mu.Unlock()
+		return "", active && addr.IsValid() && (addr == listenerAddr(listener) || prefix.Contains(addr))
+	}
+	g.cap.mu.Unlock()
+	return g.trafficClient(addr, setup)
+}
+
+func listenerAddr(listener string) netip.Addr {
+	host, _, err := net.SplitHostPort(listener)
+	if err != nil {
+		return netip.Addr{}
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return netip.Addr{}
+	}
+	return addr.Unmap()
+}
+
+func (g *Gateway) allowTrafficSetupRequest(listener string, addr netip.Addr, req *http.Request) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.cap.mu.Lock()
+	defer g.cap.mu.Unlock()
+	cert := req.Method == http.MethodGet && req.URL.Path == traffic.CertPath
+	local := addr.IsValid() && addr == listenerAddr(listener)
+	manual := g.cap.manual
+	if manual != nil && listener == manual.setupAddr {
+		if local {
+			return cert
+		}
+		if !cert || !addr.Is4() || !addr.IsPrivate() || req.URL.Query().Get("key") != g.cap.certKey {
+			return false
+		}
+		id := manual.device
+		if dev := g.devices[id]; g.closed || dev == nil || dev.dev == nil || !g.trafficOn[id] {
+			return false
+		}
+		client := history.TrafficManualClient{LAN: manual.prefix, Addr: addr}
+		if g.cap.manualClients[id] != client {
+			g.cap.manualClients[id] = client
+			if g.store != nil {
+				g.rec.do(func(ctx context.Context) error { return g.store.SetTrafficManualClient(ctx, id, client) })
+			}
+		}
+		return true
+	}
+	if _, ok := g.cap.clients[addr]; ok {
+		return true
+	}
+	prefix, active := g.cap.certAt[listener]
+	return active && cert && (local || prefix.Contains(addr) && req.URL.Query().Get("key") == g.cap.certKey)
+}
+
+func (g *Gateway) forgetTrafficManualClient(id string) {
+	g.cap.mu.Lock()
+	delete(g.cap.manualClients, id)
+	g.cap.mu.Unlock()
+}
+
+func (g *Gateway) locallyCapturingLocked(d *device) bool {
+	return g.trafficMonitor[d.id] || d.provider.Platform() == driver.IOS
+}
+
+// recordTraffic is the proxy's Record: requests are kept during capture,
+// except while the person holds the phone in an agent handoff.
 func (g *Gateway) recordTraffic(id string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	d := g.devices[id]
-	if d == nil || !g.trafficOn[id] || (d.lease == nil && !g.trafficMonitor[id]) {
+	if d == nil || d.dev == nil || !g.trafficOn[id] || (d.lease == nil && !g.locallyCapturingLocked(d)) {
 		return false
 	}
 	if d.quietWhy != 0 {
@@ -299,7 +419,7 @@ func (g *Gateway) dropTraffic(id string) {
 	// Keep the bounded in-memory capture for the local monitor. SetTraffic
 	// false removes trafficOn before calling this function, and task teardown
 	// clears it when no monitor is active.
-	if g.trafficOn[id] && g.trafficMonitor[id] {
+	if d := g.devices[id]; d != nil && g.trafficOn[id] && g.locallyCapturingLocked(d) {
 		return
 	}
 	g.cap.store.Drop(id)
@@ -312,13 +432,13 @@ func (g *Gateway) dropTraffic(id string) {
 type captureWant struct {
 	id       string
 	provider driver.Provider
-	running  bool // a task or the local monitor: the proxy listens for it
+	running  bool // the proxy listens for this phone
 	route    bool // through its cable, by the person's switch
 }
 
 // syncCapture opens and closes the proxy's listeners and the Android
 // routes for what runs now: the setup listener for every switched-on phone,
-// and the proxy for phones with a task or local monitor.
+// and the proxy for iPhones and phones with a task or local monitor.
 func (g *Gateway) syncCapture(ctx context.Context) {
 	g.cap.syncMu.Lock()
 	defer g.cap.syncMu.Unlock()
@@ -329,7 +449,7 @@ func (g *Gateway) syncCapture(ctx context.Context) {
 			if !g.trafficOn[id] || d.dev == nil {
 				continue
 			}
-			running := d.lease != nil && !d.lease.ended || g.trafficMonitor[id]
+			running := d.lease != nil && !d.lease.ended || g.locallyCapturingLocked(d)
 			want = append(want, captureWant{id: id, provider: d.provider, running: running, route: running && g.trafficRoute[id]})
 		}
 	}
@@ -376,8 +496,10 @@ func (g *Gateway) syncCapture(ctx context.Context) {
 		g.cap.http3 = nil
 		clear(g.cap.clients)
 		clear(g.cap.tasks)
+		g.cap.manual = nil
 		clear(g.cap.listen)
 		clear(g.cap.setupAt)
+		clear(g.cap.certAt)
 		clear(g.cap.problem)
 		clear(g.cap.failAt)
 		g.cap.routed = ""
@@ -429,14 +551,17 @@ func (g *Gateway) syncCapture(ctx context.Context) {
 	listen := map[string][]string{}
 	peers := g.tailnetPeers(ctx, locals)
 	setupAt := map[string][]string{}
+	certAt := map[string]netip.Prefix{}
 	problem := map[string]string{}
 	failAt := map[string]string{}
+	var manual *manualProxy
 	keep := map[string]bool{}
 	if at := g.syncTransparent(ctx, want, locals, peers, p); at != "" {
 		keep[at] = true
 	}
 	for _, w := range want {
-		for _, a := range g.phoneAddrs(ctx, w) {
+		phoneAddrs := g.phoneAddrs(ctx, w)
+		for _, a := range phoneAddrs {
 			ip, ok := listenAddr(a, locals, peers)
 			if !ok {
 				continue
@@ -450,6 +575,17 @@ func (g *Gateway) syncCapture(ctx context.Context) {
 			}
 			keep[sat] = true
 			clients[a] = w.id
+			if _, ok := certAt[sat]; !ok {
+				certAt[sat] = netip.Prefix{}
+			}
+			if w.provider.Platform() == driver.IOS {
+				for _, local := range locals {
+					if local.Addr() == ip && !ip.IsLoopback() {
+						certAt[sat] = local
+						break
+					}
+				}
+			}
 			if !slices.Contains(setupAt[w.id], sat) {
 				setupAt[w.id] = append(setupAt[w.id], sat)
 			}
@@ -465,6 +601,30 @@ func (g *Gateway) syncCapture(ctx context.Context) {
 			keep[at] = true
 			if !slices.Contains(listen[w.id], at) {
 				listen[w.id] = append(listen[w.id], at)
+			}
+		}
+		if len(setupAt[w.id]) == 0 && problem[w.id] == "" && len(want) == 1 && !w.route && w.provider.Platform() == driver.IOS {
+			g.cap.mu.Lock()
+			savedLAN := g.cap.manualClients[w.id].LAN
+			g.cap.mu.Unlock()
+			if prefix := manualProxyPrefix(locals, savedLAN); prefix.IsValid() {
+				proxyAddr := net.JoinHostPort(prefix.Addr().String(), strconv.Itoa(port))
+				setupAddr := net.JoinHostPort(prefix.Addr().String(), strconv.Itoa(setupPort))
+				if _, err := p.ListenSetup(setupAddr, proxyAddr); err != nil {
+					g.log.Warn("traffic: listen for manual proxy setup", "addr", setupAddr, "err", err)
+					problem[w.id], failAt[w.id] = TrafficListenFailed, setupAddr
+				} else {
+					keep[setupAddr] = true
+					setupAt[w.id] = []string{setupAddr}
+					manual = &manualProxy{device: w.id, prefix: prefix, setupAddr: setupAddr, proxyAddr: proxyAddr}
+					if _, err := p.Listen(proxyAddr); err != nil {
+						g.log.Warn("traffic: listen for manual phone proxy", "addr", proxyAddr, "err", err)
+						problem[w.id], failAt[w.id] = TrafficListenFailed, proxyAddr
+					} else {
+						keep[proxyAddr] = true
+						listen[w.id] = []string{proxyAddr}
+					}
+				}
 			}
 		}
 		if w.route {
@@ -485,8 +645,25 @@ func (g *Gateway) syncCapture(ctx context.Context) {
 		}
 	}
 	g.cap.mu.Lock()
-	g.cap.clients, g.cap.tasks, g.cap.listen, g.cap.setupAt, g.cap.problem, g.cap.failAt = clients, tasks, listen, setupAt, problem, failAt
+	g.cap.clients, g.cap.tasks, g.cap.manual, g.cap.listen, g.cap.setupAt, g.cap.problem, g.cap.failAt = clients, tasks, manual, listen, setupAt, problem, failAt
+	g.cap.certAt = certAt
 	g.cap.mu.Unlock()
+}
+
+func manualProxyPrefix(locals []netip.Prefix, savedLAN netip.Prefix) netip.Prefix {
+	var first netip.Prefix
+	for _, local := range locals {
+		addr := local.Addr()
+		if addr.Is4() && addr.IsPrivate() && local.Bits() >= 8 && local.Bits() < 32 {
+			if local == savedLAN {
+				return local
+			}
+			if !first.IsValid() {
+				first = local
+			}
+		}
+	}
+	return first
 }
 
 // syncTransparent enables the privileged Windows packet adapter only when
@@ -889,8 +1066,14 @@ type TrafficSetup struct {
 	// PACURL is the proxy auto-config file the phone's Wi-Fi proxy is set
 	// to (Automatic): "http://192.168.1.5:9278/proxy.pac". It sends the
 	// phone to the proxy while the task or local monitor is active and
-	// directly otherwise. Empty while Superman knows no address for the phone.
+	// directly otherwise. Empty in manual mode or when setup is unavailable.
 	PACURL string
+	// ManualProxy uses the desktop's LAN address and a certificate download
+	// link that registers the phone's source address across restarts.
+	ManualProxy            bool
+	ManualClientRegistered bool
+	ProxyServer            string
+	ProxyPort              int
 	// CertURL is where the phone's browser downloads the certificate.
 	CertURL string
 	// Proxies are the proxy's addresses ("192.168.1.5:9277") while the
@@ -957,8 +1140,19 @@ func (g *Gateway) TrafficSetup(deviceID string) (TrafficSetup, error) {
 		s.CAExpires, s.CARenewed, s.KeyPlace = ca.Expires(), ca.Renewed, ca.KeyPlace
 	}
 	if at := g.cap.setupAt[d.id]; len(at) > 0 {
-		s.PACURL = "http://" + at[0] + traffic.PACPath
 		s.CertURL = "http://" + at[0] + traffic.CertPath
+		if manual := g.cap.manual; manual != nil && manual.device == d.id {
+			s.ManualProxy = true
+			s.ManualClientRegistered = g.cap.manualClients[d.id].LAN == manual.prefix
+			s.ProxyServer = manual.prefix.Addr().String()
+			s.ProxyPort = g.trafficPort()
+			s.CertURL += "?key=" + g.cap.certKey
+		} else {
+			s.PACURL = "http://" + at[0] + traffic.PACPath
+			if g.cap.certAt[at[0]].IsValid() {
+				s.CertURL += "?key=" + g.cap.certKey
+			}
+		}
 	}
 	return s, nil
 }

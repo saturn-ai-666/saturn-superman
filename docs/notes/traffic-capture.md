@@ -30,10 +30,10 @@ TCP/UDP/QUIC:
   - An SNI that names another host than a `CONNECT` given as a name is refused (the connection closes, recorded as failed with a note); it does not mark the host as pinned. A `CONNECT` to an IP address may carry any SNI.
   - A decrypted request whose `Host` is blocked: the name shows up only inside the decrypted stream, so that one request has been decrypted in memory. It is passed on, recorded as its host only (no URL, headers or bodies), the connection ends, and for 10 minutes every `CONNECT` to that address is tunnelled raw and recorded as the blocked host.
 - **The setup files**: a request to the proxy itself (`http://<proxy>/`) gets a short page; `/superman-ca.crt` serves the CA as DER (`application/x-x509-ca-cert`, which both iOS Safari and Android's browser offer to install), `/superman-ca.pem` as PEM, and `/proxy.pac` the proxy auto-config file (below).
-- **Only the phone**: every connection's remote address is checked against the phone Superman expects (`Proxy.Client`). The setup files go to a phone whose switch is on; the proxy takes a phone only while its task runs (and on the computer's loopback, the phone routed over its cable). Any other address gets the connection closed before a byte is read, and is counted (`Rejected`); the refusal is logged at most once a minute.
+- **Only the phone can proxy**: the proxy checks the source against the discovered or registered phone address. A phone whose switch is on can fetch its setup files. The desktop can GET the public DER certificate on its own setup address without registering a client. The manual fallback registers one private IPv4 source, including from a different routed subnet, when it requests the certificate with the current setup link. That address is saved per phone and desktop LAN address/subnet in the history database; it is cleared when capture is turned off or the phone is removed. Other addresses are not authorized to proxy. An IP address is not proof of device identity; use manual setup only on a trusted network. Denied setup requests receive `403` when the connection was accepted for HTTP.
 - **Nothing on this computer**: the proxy's own dial checks the address it actually connects to, after DNS (`net.Dialer.Control`), so a name that resolves there is caught too. It refuses loopback, unspecified (`0.0.0.0/8`, `::`), link-local (including `169.254.169.254`, the cloud metadata address), multicast and broadcast addresses, and every address of this computer's own interfaces (read again at most every 10 seconds); the phone gets `502`. Private LAN ranges (`10/8`, `172.16/12`, `192.168/16`, `fc00::/7`) stay allowed: the phone reaches them directly anyway, outside the proxy, and apps use them (a printer, a NAS, a TV), so refusing them would break apps and protect nothing.
 - **Limits**: request headers at most 1 MB (`431` past it); a connection whose reads stall for 2 minutes, headers or body, is closed (15 seconds for a TLS handshake); a server that does not start its answer in 2 minutes fails the request (`ResponseHeaderTimeout`, response headers at most 1 MB); at most 512 connections at once, past which new ones are closed and counted as refused.
-- **Only when asked**: what the proxy forwards is recorded only when `Proxy.Record` says so for that phone: while it has a task and the person does not hold it.
+- **Only when enabled**: the proxy keeps traffic in memory for a connected iPhone whose switch is on, or for another phone during a task or local monitor. Requests during a user handoff are excluded, and agents can only read traffic from their own task after approval.
 
 ### The certificate authority
 
@@ -57,14 +57,19 @@ Removing the certificate file (or the keychain item) makes a new CA at the next 
 Superman listens only on the address the phone reaches, at two ports there:
 
 - **The setup port, 9278** (the proxy's plus one), whenever Superman runs and the phone's Read network traffic switch is on. It serves only `/proxy.pac` and the certificate, to the phone's address only. It proxies nothing and records nothing: a `CONNECT` or a request for another host gets `403`.
-- **The proxy port, 9277**, only while an agent's task runs on the phone. Outside tasks nothing listens there.
+- **The proxy port, 9277**, starts automatically for connected iPhones with Read network traffic on, without a task or the HTTP panel. It closes when capture is turned off or the phone disconnects. Android still uses a task or the desktop's local monitor.
 
 When another program holds one of them at that address, the setup names it and what it affects (`TrafficListenFailed` with `TrafficSetup.ProblemAddr`): "Another program on this computer uses port 9278 at 192.168.1.5, so Pixel 9's Wi-Fi proxy can't reach Superman. Quit that program, and Superman tries again by itself." Each pass tries again. `phone_traffic` names the address too, and says the cable route does not need that port.
 
-- **The phone's addresses**, from what Superman already knows (`driver.NetAddresser`): on Android, `ip -o addr show` over adb; on an iPhone, the network addresses usbmuxd lists for a phone paired over the network. Read again at most every 30 seconds.
-- **The listening address**: the computer's own address on the network the phone is on (the interface whose subnet contains the phone's address), or the computer's tailnet address when the phone's is a Tailscale one (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`). Carriers use `100.64.0.0/10` too (CGNAT), so an address there counts as the tailnet's only when Tailscale on this computer lists it as a peer (`Options.TrafficTailnet`, read only when the computer has a Tailscale address). Never `0.0.0.0`; link-local addresses are skipped. With no match, nothing listens and the setup says "Superman doesn't know an address of the phone on a network this computer is on".
+- **The phone's addresses**, from what Superman already knows (`driver.NetAddresser`): on Android, `ip -o addr show` over adb; on an iPhone, the network addresses usbmuxd lists for a phone paired over the network, or, while it is listed only over USB, Bonjour records matched to this computer's pair record and confirmed by a Lockdown connection. Read again at most every 30 seconds.
+- **The listening address**: the computer's own address on the network the phone is on (the interface whose subnet contains the phone's address), or the computer's tailnet address when the phone's is a Tailscale one (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`). Carriers use `100.64.0.0/10` too (CGNAT), so an address there counts as the tailnet's only when Tailscale on this computer lists it as a peer (`Options.TrafficTailnet`, read only when the computer has a Tailscale address). Never `0.0.0.0`; link-local addresses are skipped.
+- **Manual iPhone setup**: if no discovered address is usable and exactly one phone has capture enabled, Superman shows a private IPv4 address of the computer, the proxy port and a certificate link in Settings › Phones. Wi-Fi and wired Ethernet can be on different private IPv4 subnets. The network must route the phone to that computer and allow TCP 9277 (proxy) and 9278 (registration and certificate download); changing Superman cannot remove router, VLAN or firewall restrictions. With the iPhone proxy temporarily off, scan the current code or open the link in Safari once, even if the CA is already trusted. After the address is saved, leave the same manual proxy configuration in place across restarts. If the iPhone address changes, open the current link again; if the desktop address changes, also update the proxy server on the iPhone. A new scan does not require reinstalling an unchanged CA. Manual settings have no PAC fallback: set the iPhone proxy back to Off when done.
 
 ### The PAC file
+
+Settings › Phones also shows a QR code for the current certificate link. If the phone has a Wi-Fi proxy configured, turn it off before scanning. The code is hidden when the phone is offline.
+
+If the iPhone cannot reach the download address, use **Settings › Phones › iPhone Traffic Certificate › Save Profile…** and send the `.mobileconfig` file to the iPhone by AirDrop or as an email attachment. This works even with no phone connected to Superman. The profile contains only the exporting computer's public CA and does not start a listener or configure a proxy. On the iPhone, install the profile in Settings › General › VPN & Device Management and enable full trust in Settings › General › About › Certificate Trust Settings. Export it from the computer that will run the proxy: each installation has its own CA. The phone still needs a working route to the proxy to capture traffic.
 
 The phone's Wi-Fi proxy is set to Automatic with the proxy setup link, `http://<computer>:9278/proxy.pac`:
 
@@ -77,7 +82,7 @@ function FindProxyForURL(url, host) {
 }
 ```
 
-During a task the phone's requests go to the proxy. Outside tasks the proxy port refuses the connection, and the phone falls back to `DIRECT`: a refused or timed-out proxy is skipped, an HTTP error is not, which is why the PAC file is served from another port than the proxy's. Hostnames without a dot and `.local` names always go directly.
+The phone's requests go to the proxy while it listens. When it does not listen, the phone can fall back to `DIRECT`: a refused or timed-out proxy is skipped, an HTTP error is not, which is why the PAC file is served from another port than the proxy's. Hostnames without a dot and `.local` names always go directly.
 
 When the PAC URL itself cannot be fetched (the phone on another network, the computer asleep or Superman not running), what the phone does is up to it. Android was tried on 2026-11-21; iOS has not been tried on a real phone yet, so for it this is from Apple's documentation and reports:
 
@@ -151,7 +156,7 @@ Both phones allow one VPN at a time. Superman's proxy is not a VPN, so it takes 
 
 | Phone and connection | Interaction |
 | --- | --- |
-| iPhone over USB (usbmux, WDA) | No conflict. The Wi-Fi proxy needs the phone on the same Wi-Fi or tailnet as the computer. |
+| iPhone over USB (usbmux, WDA) | No conflict. The Wi-Fi proxy uses a network path separate from USB; manual setup can use routed private IPv4 subnets. |
 | iPhone over Wi-Fi (network pairing, WDA over the LAN) | No conflict; Superman's own connections to the phone are not HTTP through the system proxy. |
 | iPhone with a VPN app on (a work VPN, a proxy app) | A full-tunnel VPN carries the phone's traffic away before the Wi-Fi proxy applies; Superman then sees nothing. |
 | Android over USB or wireless adb | No conflict; adb ignores the proxy. |

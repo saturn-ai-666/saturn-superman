@@ -3,25 +3,35 @@ package ios
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/netip"
+	"slices"
+	"time"
 
-	"github.com/saturn-ai-666/saturn-superman/internal/driver"
 	goios "github.com/danielpaulus/go-ios/ios"
+	"github.com/saturn-ai-666/saturn-superman/internal/driver"
+	"github.com/saturn-ai-666/saturn-superman/internal/driver/android/mdns"
+	"github.com/saturn-ai-666/saturn-superman/internal/driver/ios/netmux"
 	"howett.net/plist"
 )
 
+var trafficAddressWait = 3 * time.Second
+
 // PhoneAddrs implements driver.NetAddresser for Superman's traffic capture
 // (docs/notes/traffic-capture.md): the address usbmuxd lists an iPhone
-// on Wi-Fi at (its NetworkAddress), which go-ios's list leaves out. A
-// phone listed on its cable only has none: the person sets its Wi-Fi
-// proxy, and Superman knows its address once the phone is listed on Wi-Fi
-// too (Use over Wi-Fi in Settings › Phones).
+// on Wi-Fi at (its NetworkAddress), which go-ios's list leaves out. If
+// macOS lists the phone on USB only, it finds the address in Bonjour using
+// this computer's pair record and confirms Lockdown answers there.
 func (p *Provider) PhoneAddrs(ctx context.Context, id string) ([]netip.Addr, error) {
 	raw, err := readMuxList()
 	if err != nil {
 		return nil, fmt.Errorf("usbmuxd: %w", err)
 	}
-	return muxAddrs(raw, id)
+	addrs, err := muxAddrs(raw, id)
+	if err != nil || len(addrs) > 0 {
+		return addrs, err
+	}
+	return discoverTrafficAddrs(ctx, id)
 }
 
 var _ driver.NetAddresser = (*Provider)(nil)
@@ -41,6 +51,68 @@ var readMuxList = func() ([]byte, error) {
 		return nil, err
 	}
 	return m.Payload, nil
+}
+
+var browseTrafficAddresses = func() (netmux.Source, error) {
+	return mdns.Browse([]string{netmux.ServiceType}, mdns.Options{})
+}
+
+var readTrafficPair = goios.ReadPairRecord
+
+var probeTrafficAddress = func(ctx context.Context, addr netip.Addr) bool {
+	dialer := net.Dialer{Timeout: 2 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", netip.AddrPortFrom(addr, netmux.LockdownPort).String())
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+func discoverTrafficAddrs(ctx context.Context, id string) ([]netip.Addr, error) {
+	pair, err := readTrafficPair(id)
+	if err != nil {
+		return nil, fmt.Errorf("usbmuxd pair record: %w", err)
+	}
+	source, err := browseTrafficAddresses()
+	if err != nil {
+		return nil, fmt.Errorf("Bonjour: %w", err)
+	}
+	defer source.Close()
+
+	deadline := time.NewTimer(trafficAddressWait)
+	defer deadline.Stop()
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var candidates []netip.Addr
+		for _, service := range source.Services() {
+			if netmux.Match(service, map[string]netmux.PairInfo{id: {HostID: pair.HostID, WiFiMAC: pair.WiFiMACAddress}}) != id {
+				continue
+			}
+			for _, addr := range service.Addrs {
+				if addr.Is4() && mdns.Usable(addr) && !slices.Contains(candidates, addr) {
+					candidates = append(candidates, addr)
+				}
+			}
+		}
+		var reachable []netip.Addr
+		for _, addr := range candidates {
+			if probeTrafficAddress(ctx, addr) {
+				reachable = append(reachable, addr)
+			}
+		}
+		if len(reachable) > 0 {
+			return reachable, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-deadline.C:
+			return nil, nil
+		case <-ticker.C:
+		}
+	}
 }
 
 // muxAddrs reads a phone's network addresses from usbmuxd's device list.

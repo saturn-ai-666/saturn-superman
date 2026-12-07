@@ -609,6 +609,10 @@ func (g *Gateway) SetTraffic(deviceID string, on bool) error {
 		delete(g.trafficMonitor, d.id)
 		delete(g.trafficInsecureTLS, d.id)
 		delete(g.trafficRoute, d.id)
+		if d.lease != nil {
+			d.lease.testRequests = nil
+		}
+		g.forgetTrafficManualClient(d.id)
 		if l := d.lease; l != nil {
 			l.trafficGranted = false
 		}
@@ -795,6 +799,18 @@ func (s *Session) Traffic(ctx context.Context, req TrafficRequest) *Result {
 		for _, r := range reqs {
 			if r.ID == id {
 				res := g.trafficDetail(r, steps, req.Bodies, now)
+				if req.Bodies && r.Decrypted && !r.Blocked && !r.End.IsZero() {
+					g.mu.Lock()
+					if !l.ended && g.trafficOn[d.id] {
+						if l.testRequests == nil {
+							l.testRequests = make(map[string]traffic.Request)
+						}
+						if len(l.testRequests) < 160 {
+							l.testRequests[id] = traffic.Request{ID: r.ID, Device: r.Device, URL: r.URL, Host: r.Host, Method: r.Method, Status: r.Status}
+						}
+					}
+					g.mu.Unlock()
+				}
 				return record(fmt.Sprintf("Read network request %s of %s", id, phone), res)
 			}
 		}

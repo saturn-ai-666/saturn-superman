@@ -2068,6 +2068,24 @@
   "@trafficCertificate": {
     "description": "A row with the link where the phone's browser downloads Superman's certificate."
   },
+  "trafficCertificateExportTitle": "iPhone Traffic Certificate",
+  "@trafficCertificateExportTitle": { "description": "Settings › Phones: title of the offline iPhone certificate export row and save dialog." },
+  "trafficCertificateExportHint": "If the QR code won't open, save the profile and send it to your iPhone with AirDrop or as an email attachment. Install it in Settings › General › VPN & Device Management, then enable full trust in Settings › General › About › Certificate Trust Settings. The profile contains only this computer's public certificate; it does not configure the proxy.",
+  "@trafficCertificateExportHint": { "description": "Offline installation instructions for the exported iPhone configuration profile." },
+  "trafficCertificateExport": "Save Profile…",
+  "@trafficCertificateExport": { "description": "The button that saves the iPhone configuration profile containing the public traffic certificate." },
+  "trafficCertificateQRLabel": "Certificate download QR code",
+  "@trafficCertificateQRLabel": {
+    "description": "Accessibility label for the QR code that opens the traffic certificate download link."
+  },
+  "trafficCertificateQRHint": "Scan with the phone’s camera to download the certificate. Temporarily turn off the phone’s Wi-Fi proxy if it is already configured.",
+  "@trafficCertificateQRHint": {
+    "description": "Instruction below the certificate QR code."
+  },
+  "trafficCertificateOffline": "Reconnect this phone to Superman to show the certificate download QR code. You can reconnect an iPhone over USB, but it still needs Wi-Fi to open the link.",
+  "@trafficCertificateOffline": {
+    "description": "Shown instead of setup steps when the phone is offline and the certificate download service is unavailable."
+  },
   "trafficCopyCertURL": "Copy the certificate link",
   "@trafficCopyCertURL": {
     "description": "The Copy button of the certificate link."
@@ -2088,6 +2106,18 @@
   "@trafficCopiedPACURL": {
     "description": "A toast after copying the proxy setup link."
   },
+  "trafficProxyServer": "Proxy server",
+  "@trafficProxyServer": { "description": "Manual proxy setup: the IP address of this computer." },
+  "trafficCopyProxyServer": "Copy proxy server",
+  "@trafficCopyProxyServer": { "description": "The Copy button for the manual proxy server IP." },
+  "trafficCopiedProxyServer": "Copied the proxy server",
+  "@trafficCopiedProxyServer": { "description": "A toast after copying the manual proxy server IP." },
+  "trafficProxyPort": "Proxy port",
+  "@trafficProxyPort": { "description": "Manual proxy setup: the proxy port to enter on the phone." },
+  "trafficCopyProxyPort": "Copy proxy port",
+  "@trafficCopyProxyPort": { "description": "The Copy button for the manual proxy port." },
+  "trafficCopiedProxyPort": "Copied the proxy port",
+  "@trafficCopiedProxyPort": { "description": "A toast after copying the manual proxy port." },
   "trafficCAExpires": "It's valid until {date}. A month before then, Superman makes a new one, and this phone needs the new one installed.",
   "@trafficCAExpires": {
     "description": "When Superman's certificate ends. date is the day.",
@@ -2178,6 +2208,19 @@
   "@trafficStepsIOS": {
     "description": "The steps on an iPhone to send its traffic through Superman's proxy (an automatic proxy with the proxy setup link) and trust Superman's certificate. Use the names iOS gives these settings in the language."
   },
+  "trafficManualClientPending": "Open the current certificate link or scan the code on this iPhone once to register its Wi-Fi address, even if the certificate is already installed.",
+  "@trafficManualClientPending": { "description": "Manual iPhone proxy setup before a source address has been registered for the current desktop address." },
+  "trafficManualClientSaved": "The iPhone address is saved. No scan is needed after a restart if the addresses have not changed.",
+  "@trafficManualClientSaved": { "description": "Manual iPhone proxy setup when a source address is saved for the current desktop address." },
+  "trafficStepsIOSManual": "On the iPhone, for first-time setup or after an address change:\n1. Open Settings › Wi-Fi, tap ⓘ next to the network, and set Configure Proxy to Off temporarily.\n2. Scan the code or open {certURL} in Safari. If you already trust this computer's certificate, you don't need to install it again.\n3. For a new certificate, install Superman's profile in Settings › General › VPN & Device Management. In Settings › General › About › Certificate Trust Settings, turn on full trust for it.\n4. Return to Configure Proxy › Manual. Enter Server {server} and Port {port}; leave Authentication off and save.\n\nThe iPhone and computer can be on different private IPv4 subnets if the network lets the iPhone reach both the proxy and certificate download ports. If the link still won't open with the phone's proxy off, check routing and firewall rules between the networks.\n\nThe proxy starts when this iPhone is connected and Read network traffic is on, even with no task or HTTP panel open. Use the manual proxy only on a trusted network. When you're done capturing or Superman is closed, you can turn the proxy off to browse directly.",
+  "@trafficStepsIOSManual": {
+    "description": "Manual proxy instructions for an iPhone when Superman cannot discover its address. server and port refer to the values shown in the setup, certURL is the certificate URL.",
+    "placeholders": {
+      "server": { "type": "String", "example": "192.168.1.5" },
+      "port": { "type": "String", "example": "9277" },
+      "certURL": { "type": "String", "example": "http://192.168.1.5:9278/superman-ca.crt" }
+    }
+  },
   "trafficStepsAndroid": "On the phone:\n1. Settings › Network & internet › Internet, tap the gear next to the Wi-Fi network, edit it, set Proxy to Proxy Auto-Config and enter the proxy setup link as the PAC URL. Or turn on Route over the cable during tasks below instead.\n2. In the browser, open the certificate link.\n3. Settings › Security & privacy › More security settings › Encryption & credentials › Install a certificate › CA certificate, and pick the file you downloaded.",
   "@trafficStepsAndroid": {
     "description": "The steps on an Android phone to send its traffic through Superman's proxy (Proxy Auto-Config with the proxy setup link) and install Superman's certificate. Menu names differ between makers; use the names stock Android gives them in the language. Route over the cable during tasks is trafficRouteTitle."
@@ -2186,9 +2229,9 @@
   "@trafficAndroidAppsWarning": {
     "description": "A warning under the Android steps: apps targeting API 24 or later ignore user-installed certificates."
   },
-  "trafficOutsideTasks": "When Read network traffic is on, Superman keeps listening to this phone so manual actions and agent tasks appear in the live interface panel. When Superman isn't running, the phone connects directly; set its proxy back to Off when you no longer need this.",
+  "trafficOutsideTasks": "When Read network traffic is on, Superman listens automatically for a connected iPhone. For Android, start a task or open the HTTP panel to start listening. The automatic proxy can fall back to a direct connection when the proxy is unavailable. Turn the phone's proxy off when you no longer need it.",
   "@trafficOutsideTasks": {
-    "description": "A note under the steps: the proxy listens only during tasks; otherwise the automatic proxy goes direct, but a phone that can't fetch the setup link may stop connecting."
+    "description": "A note under the automatic proxy instructions, explaining when Superman listens on iPhone and Android."
   },
   "trafficRouteTitle": "Route over the cable during tasks",
   "@trafficRouteTitle": {
@@ -4077,6 +4120,10 @@
     }
   },
   "exportTask": "Export…",
+  "openHTMLReport": "Open HTML report",
+  "@openHTMLReport": { "description": "Opens a completed task's local HTML report in a browser." },
+  "openReportFailed": "Couldn't open the report in a browser. The HTML file was saved.",
+  "@openReportFailed": { "description": "Shown when the saved report could not be opened; the file manager reveals the HTML file instead." },
   "@exportTask": {
     "description": "An item of the ⋯ menu in a task's detail: exports that task into a new folder on the Desktop."
   },

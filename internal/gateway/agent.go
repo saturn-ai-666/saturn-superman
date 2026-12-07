@@ -218,7 +218,9 @@ type ReleaseRequest struct {
 	// Export additionally offers the task's screen recording for the report.
 	// The HTML report itself is saved automatically when the gateway has a
 	// data folder.
-	Export bool
+	Export     bool
+	TestReport bool
+	Findings   []TestFinding
 }
 
 // ObserveRequest is phone_observe.
@@ -1454,6 +1456,13 @@ func (s *Session) Release(ctx context.Context, req ReleaseRequest) *Result {
 		}
 		released = append(released, l)
 		names = append(names, l.dev.name())
+		summary := req.Summary
+		if req.TestReport || len(req.Findings) > 0 || IsTestTask(l.task.title) {
+			summary = TestSummary(summary)
+			rows := g.testReportRows(l, req.Findings)
+			g.addStepLocked(l.task, StepView{Tool: testReportStep, Args: argsJSON(map[string]any{"findings": rows}),
+				Text: "Prepared test report", Status: string(StatusSettled), At: time.Now()}, "", "")
+		}
 		if req.Export {
 			e := taskExport{task: l.task.id, device: l.dev.name(), dir: g.FilesDir(l.dev.id), video: give && videos[l] != nil}
 			text := exportStepText
@@ -1468,9 +1477,9 @@ func (s *Session) Release(ctx context.Context, req ReleaseRequest) *Result {
 			// explicit export remains the opt-in path for screen recordings.
 			exports = append(exports, taskExport{task: l.task.id, device: l.dev.name(), dir: g.FilesDir(l.dev.id)})
 		}
-		g.addStepLocked(l.task, StepView{Tool: "phone_release", Args: argsJSON(map[string]any{"outcome": outcome, "summary": req.Summary}),
+		g.addStepLocked(l.task, StepView{Tool: "phone_release", Args: argsJSON(map[string]any{"outcome": outcome, "summary": summary}),
 			Text: "Finished: " + outcome, Status: string(StatusSettled), At: time.Now()}, "", "")
-		g.endLeaseLocked(l, outcome, req.Summary)
+		g.endLeaseLocked(l, outcome, summary)
 	}
 	g.mu.Unlock()
 	if len(released) == 0 {

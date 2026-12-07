@@ -2,22 +2,73 @@ package history
 
 import (
 	"context"
+	"net/netip"
 	"time"
 )
 
 // SetDeviceTraffic saves whether agents may read a phone's network traffic
 // (docs/notes/traffic-capture.md). Off removes the phone's row, and with
-// it the route switch (SetDeviceTrafficRoute).
+// it the route switch (SetDeviceTrafficRoute) and manual proxy registration.
 func (s *Store) SetDeviceTraffic(ctx context.Context, deviceID string, on bool) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if !on {
-		_, err := s.db.ExecContext(ctx, `DELETE FROM traffic_devices WHERE device_id = ?`, deviceID)
-		return err
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, `DELETE FROM traffic_manual_clients WHERE device_id = ?`, deviceID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM traffic_devices WHERE device_id = ?`, deviceID); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO traffic_devices (device_id, on_at) VALUES (?, ?)
 		ON CONFLICT(device_id) DO NOTHING`, deviceID, ms(time.Now()))
 	return err
+}
+
+// TrafficManualClient is the source address registered for one phone on one
+// desktop interface. LAN contains both the interface address and subnet size.
+type TrafficManualClient struct {
+	LAN  netip.Prefix
+	Addr netip.Addr
+}
+
+func (s *Store) SetTrafficManualClient(ctx context.Context, deviceID string, client TrafficManualClient) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, err := s.db.ExecContext(ctx, `INSERT INTO traffic_manual_clients (device_id, lan, address)
+		SELECT device_id, ?, ? FROM traffic_devices WHERE device_id = ?
+		ON CONFLICT(device_id) DO UPDATE SET lan = excluded.lan, address = excluded.address`, client.LAN.String(), client.Addr.String(), deviceID)
+	return err
+}
+
+func (s *Store) TrafficManualClients(ctx context.Context) (map[string]TrafficManualClient, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.QueryContext(ctx, `SELECT device_id, lan, address FROM traffic_manual_clients`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]TrafficManualClient{}
+	for rows.Next() {
+		var id, lan, address string
+		if err := rows.Scan(&id, &lan, &address); err != nil {
+			return nil, err
+		}
+		prefix, prefixErr := netip.ParsePrefix(lan)
+		addr, addrErr := netip.ParseAddr(address)
+		if prefixErr == nil && prefix.Addr().Is4() && prefix.Addr().IsPrivate() &&
+			addrErr == nil && addr.Is4() && addr.IsPrivate() && addr != prefix.Addr() {
+			out[id] = TrafficManualClient{LAN: prefix, Addr: addr}
+		}
+	}
+	return out, rows.Err()
 }
 
 // SetDeviceTrafficRoute saves whether Superman points an Android phone's HTTP

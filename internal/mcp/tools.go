@@ -80,11 +80,13 @@ type connectIn struct {
 }
 
 type releaseIn struct {
-	Device     string `json:"device,omitempty" jsonschema:"The phone to release; default every phone this session holds."`
-	Outcome    string `json:"outcome,omitempty" jsonschema:"How the task ended: done, failed, partial or cancelled. Default done."`
-	Summary    string `json:"summary,omitempty" jsonschema:"One or two sentences on what happened, for the person's history."`
-	Export     bool   `json:"export,omitempty" jsonschema:"Also save the task's report in the phone's folder on Superman's computer once it ends, for a bug report or a pull request: an HTML page of its steps with the screenshots Superman kept, and the same as JSON. Returns their paths, or over HTTP one-time download links. If Superman recorded the task's screen, the person is asked whether you get the recording too (an MP4 next to the report); if they decline or do not answer, you get the report alone."`
-	ApprovalID string `json:"approval_id,omitempty" jsonschema:"From an approval_pending result: repeat the same call with the same arguments and this id to keep waiting for the person's answer."`
+	Device     string                `json:"device,omitempty" jsonschema:"The phone to release; default every phone this session holds."`
+	Outcome    string                `json:"outcome,omitempty" jsonschema:"How the task ended: done, failed, partial or cancelled. Default done."`
+	Summary    string                `json:"summary,omitempty" jsonschema:"One or two sentences on what happened, for the person's history."`
+	Export     bool                  `json:"export,omitempty" jsonschema:"Also save the task's report in the phone's folder on Superman's computer once it ends, for a bug report or a pull request: an HTML page of its steps with the screenshots Superman kept, and the same as JSON. Returns their paths, or over HTTP one-time download links. If Superman recorded the task's screen, the person is asked whether you get the recording too (an MP4 next to the report); if they decline or do not answer, you get the report alone."`
+	TestReport bool                  `json:"test_report,omitempty" jsonschema:"Render a test report from the task evidence and structured findings."`
+	Findings   []gateway.TestFinding `json:"findings,omitempty" jsonschema:"Structured checks from this task, without HTML or response bodies."`
+	ApprovalID string                `json:"approval_id,omitempty" jsonschema:"From an approval_pending result: repeat the same call with the same arguments and this id to keep waiting for the person's answer."`
 }
 
 type observeIn struct {
@@ -442,7 +444,7 @@ func (s *Server) addTools(srv *sdk.Server, remote bool) {
 		func(ctx context.Context, req *sdk.CallToolRequest, in releaseIn) (*sdk.CallToolResult, any, error) {
 			return s.result(req, remote, s.session(req, remote).Release(ctx, gateway.ReleaseRequest{
 				Call:    gateway.Call{Device: strings.TrimSpace(in.Device), ApprovalID: strings.TrimSpace(in.ApprovalID), Progress: progress(ctx, req)},
-				Outcome: in.Outcome, Summary: in.Summary, Export: in.Export})), nil, nil
+				Outcome: in.Outcome, Summary: in.Summary, Export: in.Export, TestReport: in.TestReport, Findings: in.Findings})), nil, nil
 		})
 
 	sdk.AddTool(srv, &sdk.Tool{Name: "phone_observe", Title: "Read the screen",

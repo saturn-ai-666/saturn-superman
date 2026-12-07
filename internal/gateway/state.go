@@ -9,6 +9,7 @@ import (
 
 	"github.com/saturn-ai-666/saturn-superman/internal/driver"
 	"github.com/saturn-ai-666/saturn-superman/internal/screen"
+	"github.com/saturn-ai-666/saturn-superman/internal/traffic"
 )
 
 // device is one phone the gateway knows. Fields below act are guarded by
@@ -315,6 +316,7 @@ type lease struct {
 	// phone's network traffic, including redacted bodies, for the rest of the
 	// task (traffic.go).
 	trafficGranted bool
+	testRequests   map[string]traffic.Request
 	// settingsGranted is set when the person allowed changing the phone's
 	// settings for the rest of the task (switches.go).
 	settingsGranted bool

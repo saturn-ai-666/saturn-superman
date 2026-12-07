@@ -596,6 +596,31 @@ func TestExport(t *testing.T) {
 	}
 }
 
+func TestActivityExportOpensHTMLReport(t *testing.T) {
+	app := newTestApp(t, fakeapi.OnePhone)
+	opened := make(chan string, 1)
+	app.openReport = func(path string) error {
+		opened <- path
+		return nil
+	}
+	app.exportHistory([]string{"h-lunch"}, "lunch")
+	var path string
+	app.waitFor(t, "the HTML report to open", func() bool {
+		select {
+		case path = <-opened:
+			return true
+		default:
+			return false
+		}
+	})
+	if filepath.Ext(path) != ".html" {
+		t.Fatalf("opened %q instead of an HTML file", path)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type unsupportedExport struct{ gateway.API }
 
 func (unsupportedExport) ExportHistory(context.Context, []string, string) (string, error) {

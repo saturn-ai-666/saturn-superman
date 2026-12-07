@@ -24,19 +24,21 @@ import (
 
 // exportTask is one task in the JSON file and the report.
 type exportTask struct {
-	ID        string           `json:"id"`
-	Device    string           `json:"device"`
-	DeviceID  string           `json:"device_id"`
-	Agent     string           `json:"agent"`
-	Title     string           `json:"title"`
-	State     string           `json:"state"`
-	Outcome   string           `json:"outcome,omitempty"`
-	Summary   string           `json:"summary,omitempty"`
-	Started   time.Time        `json:"started"`
-	Ended     *time.Time       `json:"ended,omitempty"`
-	Steps     []exportStep     `json:"steps"`
-	Approvals []exportApproval `json:"approvals,omitempty"`
-	Recording *exportRecording `json:"recording,omitempty"`
+	ID         string           `json:"id"`
+	Device     string           `json:"device"`
+	DeviceID   string           `json:"device_id"`
+	Agent      string           `json:"agent"`
+	Title      string           `json:"title"`
+	State      string           `json:"state"`
+	Outcome    string           `json:"outcome,omitempty"`
+	Summary    string           `json:"summary,omitempty"`
+	Started    time.Time        `json:"started"`
+	Ended      *time.Time       `json:"ended,omitempty"`
+	Steps      []exportStep     `json:"steps"`
+	Approvals  []exportApproval `json:"approvals,omitempty"`
+	Recording  *exportRecording `json:"recording,omitempty"`
+	TestReport bool             `json:"test_report,omitempty"`
+	Findings   []testReportRow  `json:"findings,omitempty"`
 }
 
 type exportStep struct {
@@ -115,6 +117,28 @@ func (g *Gateway) exportTo(ctx context.Context, taskIDs []string, dir, base stri
 	tasks, err := g.exportTasks(ctx, taskIDs)
 	if err != nil {
 		return out, err
+	}
+	for index := range tasks {
+		task := &tasks[index]
+		task.TestReport = IsTestTask(task.Title)
+		for _, step := range task.Steps {
+			if step.Tool == testReportStep {
+				task.TestReport = true
+				var evidence struct{ Findings []testReportRow }
+				if json.Unmarshal(step.Args, &evidence) == nil {
+					task.Findings = append(task.Findings, evidence.Findings...)
+				}
+			}
+		}
+		if task.TestReport {
+			task.Summary = TestSummary(task.Summary)
+			for index := range task.Steps {
+				step := &task.Steps[index]
+				if step.Tool == "phone_release" || step.Tool == testReportStep {
+					step.Args = nil
+				}
+			}
+		}
 	}
 	shots := map[string]string{} // media id -> data URL
 	for i := range tasks {
@@ -309,9 +333,11 @@ func copyFile(dst, src string) error {
 // reportTask is a task as the report template shows it.
 type reportTask struct {
 	exportTask
-	When     string
-	Duration string
-	Steps    []reportStep
+	When                   string
+	Duration               string
+	Steps                  []reportStep
+	HasAPI                 bool
+	Pass, Fail, Unverified int
 }
 
 type reportStep struct {
@@ -327,13 +353,31 @@ type reportStep struct {
 
 func writeReport(w io.Writer, now time.Time, tasks []exportTask, shots map[string]string) error {
 	var rt []reportTask
+	title := "Superman history"
 	for _, t := range tasks {
 		r := reportTask{exportTask: t, When: t.Started.Format("Mon 2 Jan 2006, 15:04")}
+		if t.TestReport {
+			title = "Superman test report"
+		}
+		for _, finding := range t.Findings {
+			r.HasAPI = r.HasAPI || finding.Endpoint != ""
+			switch finding.Verdict {
+			case "pass":
+				r.Pass++
+			case "fail":
+				r.Fail++
+			default:
+				r.Unverified++
+			}
+		}
 		if t.Ended != nil {
 			r.Duration = shortDuration(t.Ended.Sub(t.Started))
 		}
 		prevAfter := ""
 		for _, st := range t.Steps {
+			if st.Tool == testReportStep {
+				continue
+			}
 			rs := reportStep{exportStep: st, Offset: "+" + shortDuration(st.Started.Sub(t.Started)),
 				Took: shortDuration(time.Duration(st.Elapsed) * time.Millisecond), ArgsText: string(st.Args), ScreenText: st.Screen}
 			rs.Line, rs.Sub, _ = strings.Cut(st.Text, "\n")
@@ -351,7 +395,7 @@ func writeReport(w io.Writer, now time.Time, tasks []exportTask, shots map[strin
 		rt = append(rt, r)
 	}
 	return reportTemplate.Execute(w, map[string]any{
-		"Exported": now.Format("Mon 2 Jan 2006, 15:04"), "Tasks": rt, "Count": len(rt),
+		"Exported": now.Format("Mon 2 Jan 2006, 15:04"), "Tasks": rt, "Count": len(rt), "Title": title,
 	})
 }
 
@@ -378,7 +422,7 @@ var reportTemplate = template.Must(template.New("report").Funcs(template.FuncMap
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Superman history</title>
+<title>{{.Title}}</title>
 <style>
 :root { --bg: #fbfaf8; --card: #ffffff; --ink: #1d1b19; --ink2: #5f5a54; --line: #e7e2dc; --ok: #2f7d4f; --warn: #a3561b; --bad: #b3261e; }
 @media (prefers-color-scheme: dark) { :root { --bg: #171614; --card: #201f1c; --ink: #f1ede7; --ink2: #aaa39a; --line: #36332e; --ok: #6cc28f; --warn: #e3a066; --bad: #f08a80; } }
@@ -414,17 +458,41 @@ video { width: min(360px, 100%); border-radius: 10px; background: #000; display:
 details { margin-top: 12px; color: var(--ink2); font-size: 14px; }
 table { border-collapse: collapse; width: 100%; }
 td, th { text-align: left; border-top: 1px solid var(--line); padding: 4px 8px 4px 0; vertical-align: top; }
+.checks { margin: 18px 0; }
+.checks h3 { margin: 0 0 6px; }
+.check-table { overflow-x: auto; }
+.checks td { overflow-wrap: anywhere; min-width: 100px; }
+.checks small { display: block; color: var(--ink2); }
+.check-pass { color: var(--ok); }
+.check-fail { color: var(--bad); }
+.check-unverified { color: var(--warn); }
 </style>
 </head>
 <body>
 <main>
-<h1>Superman history</h1>
+<h1>{{.Title}}</h1>
 <p class="sub">{{.Count}} task{{if ne .Count 1}}s{{end}} · exported {{.Exported}}</p>
 {{range .Tasks}}
 <section class="task" id="{{.ID}}">
 <h2>{{.Title}}</h2>
 <p class="meta">{{.Agent}} on {{.Device}} · {{.When}}{{if .Duration}} · {{.Duration}}{{end}} · {{.State}}{{if and .Outcome (ne .Outcome .State)}} ({{.Outcome}}){{end}}</p>
 {{if .Summary}}<p class="summary">{{.Summary}}</p>{{end}}
+{{if .TestReport}}
+<div class="checks">
+<h3>{{if .HasAPI}}API and UI comparison{{else}}Test findings{{end}}</h3>
+{{if .Findings}}
+<p class="meta">{{.Pass}} passed · {{.Fail}} failed · {{.Unverified}} unverified</p>
+<div class="check-table"><table>
+<thead><tr><th>Field / check</th><th>Observed UI</th><th>Expected</th>{{if .HasAPI}}<th>API evidence</th>{{end}}<th>Result</th></tr></thead>
+<tbody>{{$api := .HasAPI}}{{range .Findings}}
+<tr><td>{{.Field}}</td><td>{{if .Observed}}{{.Observed}}{{else}}—{{end}}</td><td>{{if .Expected}}{{.Expected}}{{else}}—{{end}}</td>
+{{if $api}}<td>{{if .APIValue}}<strong>{{.APIValue}}</strong>{{else}}—{{end}}{{if .Endpoint}}<small>{{.Endpoint}}{{if .HTTP}} · HTTP {{.HTTP}}{{end}}</small><small>#{{.RequestID}}{{if .JSONPath}} · <code>{{.JSONPath}}</code>{{end}}</small>{{end}}</td>{{end}}
+<td><strong class="check-{{.Verdict}}">{{.Verdict}}</strong>{{if .Note}}<small>{{.Note}}</small>{{end}}</td></tr>
+{{end}}</tbody></table></div>
+{{else}}<p class="meta">No structured findings were saved. Review the recorded steps below; missing evidence does not count as a pass.</p>{{end}}
+</div>
+<h3>Execution and screenshot evidence</h3>
+{{end}}
 {{if .Recording}}
 <video controls preload="metadata" src="{{.Recording.File}}" id="v-{{.ID}}"></video>
 {{if eq .Recording.Codec "hevc"}}<p class="meta">This recording is HEVC, which some browsers do not play; open the file in a video player.</p>{{end}}

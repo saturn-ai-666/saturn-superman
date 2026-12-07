@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -679,6 +682,37 @@ func exportFolder() (string, error) {
 
 func revealFile(path string) { mygo.Shell.ShowItemInFolder(path) }
 
+func openReportFile(path string) error {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	if runtime.GOOS == "darwin" {
+		return exec.Command("/usr/bin/open", "-a", "Safari", absolute).Run()
+	}
+	fileURL := url.URL{Scheme: "file", Path: filepath.ToSlash(absolute)}
+	if runtime.GOOS == "windows" && !strings.HasPrefix(fileURL.Path, "/") {
+		fileURL.Path = "/" + fileURL.Path
+	}
+	return mygo.Shell.OpenExternal(fileURL.String())
+}
+
+func (a *app) showReportFile(path string) {
+	if a.openReport == nil {
+		return
+	}
+	go func() {
+		if err := a.openReport(path); err != nil {
+			a.post(func() {
+				a.toasts = append(a.toasts, locales.OpenReportFailed())
+				if a.reveal != nil {
+					a.reveal(path)
+				}
+			})
+		}
+	}()
+}
+
 // exportHistory writes tasks (all finished ones when ids is empty) into a
 // new folder on the Desktop as an HTML report and JSON, through the
 // gateway when it exports, and shows the report in the Finder.
@@ -714,7 +748,8 @@ func (a *app) exportHistory(ids []string, name string) {
 				return
 			}
 			a.toasts = append(a.toasts, locales.ExportDone(filepath.Base(dir), filepath.Base(base)))
-			if a.reveal != nil {
+			a.showReportFile(path)
+			if a.openReport == nil && a.reveal != nil {
 				a.reveal(path)
 			}
 		})

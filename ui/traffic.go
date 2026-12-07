@@ -2,12 +2,16 @@ package ui
 
 import (
 	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
 	mg "github.com/egoist/mygo/ui"
+	"rsc.io/qr"
 
 	"github.com/saturn-ai-666/saturn-superman/cmd/superman/locales"
 	"github.com/saturn-ai-666/saturn-superman/internal/driver"
@@ -47,21 +51,27 @@ type trafficSetuper interface {
 	SetTrafficBlocklist(deviceID string, hosts []string) ([]string, error)
 }
 
+type trafficCertificateExporter interface {
+	TrafficCertificateProfile() ([]byte, error)
+}
+
 // trafficEvery is how often an open setup reads the gateway again: where
 // the proxy listens follows the phone's networks, which send no event.
 const trafficEvery = 2 * time.Second
 
 // trafficState is the switch's part of the client.
 type trafficState struct {
-	on          map[string]bool // Traffic(id), read with the devices
-	monitor     map[string]bool // local always-on monitor is active
-	monitorBusy map[string]bool
-	busy        map[string]bool // a SetTraffic is under way
-	open        map[string]bool // the person has the phone's setup open
-	setup       map[string]gateway.TrafficSetup
-	at          map[string]time.Time // when setup was read
-	loading     map[string]bool
-	routing     map[string]bool // a SetTrafficRoute is under way
+	on            map[string]bool // Traffic(id), read with the devices
+	monitor       map[string]bool // local always-on monitor is active
+	monitorBusy   map[string]bool
+	busy          map[string]bool // a SetTraffic is under way
+	open          map[string]bool // the person has the phone's setup open
+	setup         map[string]gateway.TrafficSetup
+	certQR        map[string]certificateQR
+	certExporting bool
+	at            map[string]time.Time // when setup was read
+	loading       map[string]bool
+	routing       map[string]bool // a SetTrafficRoute is under way
 	// newHost is what the person types into Never decrypt, bad the host
 	// it refused; blocking: a SetTrafficBlocklist is under way.
 	newHost  map[string]string
@@ -69,10 +79,15 @@ type trafficState struct {
 	blocking map[string]bool
 }
 
+type certificateQR struct {
+	url  string
+	code *qr.Code
+}
+
 func (s *trafficState) init() {
 	if s.on == nil {
 		*s = trafficState{on: map[string]bool{}, monitor: map[string]bool{}, monitorBusy: map[string]bool{}, busy: map[string]bool{}, open: map[string]bool{},
-			setup: map[string]gateway.TrafficSetup{}, at: map[string]time.Time{}, loading: map[string]bool{},
+			setup: map[string]gateway.TrafficSetup{}, certQR: map[string]certificateQR{}, at: map[string]time.Time{}, loading: map[string]bool{},
 			routing: map[string]bool{}, newHost: map[string]string{}, bad: map[string]string{}, blocking: map[string]bool{}}
 	}
 }
@@ -193,6 +208,64 @@ func (a *app) openTrafficSetup(id string) {
 // closeTrafficSetup hides it.
 func (a *app) closeTrafficSetup(id string) {
 	delete(a.traffic.open, id)
+	delete(a.traffic.certQR, id)
+}
+
+func (s *trafficState) certificateCode(id, url string) *qr.Code {
+	if url == "" {
+		delete(s.certQR, id)
+		return nil
+	}
+	if entry, ok := s.certQR[id]; ok && entry.url == url {
+		return entry.code
+	}
+	code, _ := qr.Encode(url, qr.M)
+	s.certQR[id] = certificateQR{url: url, code: code}
+	return code
+}
+
+func (a *app) trafficCertificateExport(c *mg.Context) {
+	exporter, ok := a.api.(trafficCertificateExporter)
+	if !ok {
+		return
+	}
+	a.traffic.init()
+	group(c.Key("traffic-certificate-export")).Children(func() {
+		settingRow(c, locales.TrafficCertificateExportTitle(), locales.TrafficCertificateExportHint(), true, func() {
+			if button(c, locales.TrafficCertificateExport(), btnOpt{icon: icExport, small: true}).Disabled(a.traffic.certExporting).Clicked() {
+				a.exportTrafficCertificate(exporter)
+			}
+		})
+	})
+}
+
+func (a *app) exportTrafficCertificate(exporter trafficCertificateExporter) {
+	a.traffic.certExporting = true
+	go func() {
+		target, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+			Title:       locales.TrafficCertificateExportTitle(),
+			DefaultPath: "Superman-Traffic-CA.mobileconfig",
+			Filters:     []mygo.FileFilter{{Name: locales.TrafficCertificateExportTitle(), Extensions: []string{"mobileconfig"}}},
+		})
+		if err == nil && target != "" {
+			if !strings.EqualFold(filepath.Ext(target), ".mobileconfig") {
+				target += ".mobileconfig"
+			}
+			var profile []byte
+			profile, err = exporter.TrafficCertificateProfile()
+			if err == nil {
+				err = os.WriteFile(target, profile, 0o600)
+			}
+		}
+		a.post(func() {
+			a.traffic.certExporting = false
+			if err != nil {
+				a.toasts = append(a.toasts, locales.ExportFailed(err.Error()))
+			} else if target != "" {
+				a.toasts = append(a.toasts, locales.ExportDone(filepath.Base(target), filepath.Dir(target)))
+			}
+		})
+	}()
 }
 
 // trafficSetupOf reads a phone's setup off the main thread, again every
@@ -349,19 +422,33 @@ func (a *app) trafficSetupRows(c *mg.Context, d gateway.DeviceView, last bool) {
 	id := d.Info.ID
 	st, have := a.trafficSetupOf(c, id)
 	android := d.Info.Platform == driver.Android
-	if st.PACURL != "" {
+	if d.Status == gateway.DeviceOffline {
+		st.PACURL, st.CertURL, st.ManualProxy = "", "", false
+	}
+	if st.ManualProxy {
+		a.copyRow(c, locales.TrafficProxyServer(), st.ProxyServer, st.ProxyServer, locales.TrafficCopyProxyServer(), locales.TrafficCopiedProxyServer(), false)
+		a.copyRow(c, locales.TrafficProxyPort(), strconv.Itoa(st.ProxyPort), strconv.Itoa(st.ProxyPort), locales.TrafficCopyProxyPort(), locales.TrafficCopiedProxyPort(), false)
+	} else if st.PACURL != "" {
 		a.copyRow(c, locales.TrafficPACURL(), st.PACURL, st.PACURL, locales.TrafficCopyPACURL(), locales.TrafficCopiedPACURL(), false)
 	}
 	if st.CertURL != "" {
 		a.copyRow(c, locales.TrafficCertificate(), st.CertURL, st.CertURL, locales.TrafficCopyCertURL(), locales.TrafficCopiedCertURL(), false)
 	}
+	if code := a.traffic.certificateCode(id, st.CertURL); code != nil {
+		groupRow(c, mg.Column(c).Gap(sp2), false).Children(func() {
+			qrView(c, code, 208).Label(locales.TrafficCertificateQRLabel())
+			mg.Text(c, locales.TrafficCertificateQRHint()).FontSize(fsSmall).LineHeight(1.4).TextColor(p.ink2)
+		})
+	}
 	groupRow(c, mg.Column(c).Gap(sp2), false).Children(func() {
 		switch {
+		case d.Status == gateway.DeviceOffline:
+			mg.Text(c, locales.TrafficCertificateOffline()).FontSize(fsSmall).LineHeight(1.4).TextColor(p.ink2)
 		case !have:
 			mg.Text(c, locales.TrafficSetupReading()).FontSize(fsSmall).TextColor(p.ink2)
 		case st.Problem != "":
 			mg.Text(c, trafficProblem(st, d.Info.Name)).FontSize(fsSmall).LineHeight(1.4).TextColor(p.ink2)
-		case st.PACURL == "" && !st.Routed:
+		case st.CertURL == "" && !st.Routed:
 			mg.Text(c, locales.TrafficSetupWaiting()).FontSize(fsSmall).TextColor(p.ink2)
 		}
 		if st.CARenewed {
@@ -374,7 +461,18 @@ func (a *app) trafficSetupRows(c *mg.Context, d gateway.DeviceView, last bool) {
 			}
 			mg.Text(c, info).FontSize(fsSmall).LineHeight(1.4).TextColor(p.ink2).Selectable()
 		}
+		if d.Status == gateway.DeviceOffline {
+			return
+		}
 		steps := locales.TrafficStepsIOS()
+		if st.ManualProxy {
+			status := locales.TrafficManualClientPending()
+			if st.ManualClientRegistered {
+				status = locales.TrafficManualClientSaved()
+			}
+			mg.Text(c, status).FontSize(fsSmall).LineHeight(1.4).TextColor(p.ink2).Role(mg.RoleStatus)
+			steps = locales.TrafficStepsIOSManual(st.ProxyServer, strconv.Itoa(st.ProxyPort), st.CertURL)
+		}
 		if android {
 			steps = locales.TrafficStepsAndroid()
 		}
@@ -382,7 +480,9 @@ func (a *app) trafficSetupRows(c *mg.Context, d gateway.DeviceView, last bool) {
 		if android {
 			mg.Text(c, locales.TrafficAndroidAppsWarning()).FontSize(fsSmall).LineHeight(1.4).TextColor(p.ink2)
 		}
-		mg.Text(c, locales.TrafficOutsideTasks()).FontSize(fsSmall).LineHeight(1.4).TextColor(p.ink2)
+		if !st.ManualProxy {
+			mg.Text(c, locales.TrafficOutsideTasks()).FontSize(fsSmall).LineHeight(1.4).TextColor(p.ink2)
+		}
 		remove := locales.TrafficRemoveIOS()
 		if android {
 			remove = locales.TrafficRemoveAndroid()

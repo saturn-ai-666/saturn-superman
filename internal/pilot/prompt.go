@@ -21,7 +21,17 @@ var finishTool = tool{
 			"outcome": map[string]any{"type": "string", "enum": []any{"done", "failed"},
 				"description": "done when the task is done; failed when you could not do it, or stopped for a reason the person should know."},
 			"summary": map[string]any{"type": "string",
-				"description": "One or two plain sentences in the language the person wrote the task in (not the language of the phone's screen): what you did and what came of it, or why you could not do it."},
+				"description": "One or two plain sentences in the person's language. Never put HTML, Markdown tables, or raw traffic in the summary."},
+			"test_report": map[string]any{"type": "boolean", "description": "True for any testing, QA, verification, or comparison task, even if it failed or lacked evidence."},
+			"findings": map[string]any{"type": "array", "maxItems": 80, "description": "For tests, one row per case or compared field. Only report observations actually made. Never provide secrets, raw bodies, or markup.", "items": map[string]any{
+				"type": "object", "required": []string{"field", "verdict"}, "properties": map[string]any{
+					"field": map[string]any{"type": "string"}, "observed": map[string]any{"type": "string"}, "expected": map[string]any{"type": "string"},
+					"request_id": map[string]any{"type": "string", "description": "Request ID read using phone_traffic with bodies=true."},
+					"json_path":  map[string]any{"type": "string", "description": "Exact JSON path including $. prefix. Omit only for a check of the HTTP status itself."},
+					"verdict":    map[string]any{"type": "string", "enum": []string{"pass", "fail", "unverified"}},
+					"note":       map[string]any{"type": "string", "description": "Short rationale, formatting conversion, or missing evidence, without sensitive data."},
+				},
+			}},
 		},
 		"required": []any{"outcome", "summary"},
 	},
@@ -59,7 +69,8 @@ Rules:
 - Do only what the task asks. Before anything that cannot be undone that the task did not clearly ask for (sending, posting, buying, paying, deleting, calling), ask with phone_request_approval. Do not change the phone's settings unless the task asks you to.
 - The person cannot reply to your text: when you need to ask them something, use phone_request_approval (a yes-or-no question) or phone_handoff (something they do on the phone).
 - Stay within %d steps (each tool call is one). Be direct; do not explore.
-- End with finish: done when the task is done, failed when you cannot or should not do it. Write its summary in the language the person wrote the task in, even when the phone's screen is in another language.`, cfg.MaxSteps)
+- For testing tasks, collect actual UI evidence and submit structured findings with finish. If the person asks for an API comparison, use phone_traffic (subject to approval) to read the specific captured response with bodies=true, and cite the request ID and exact response JSON path in each compared row. For UI-only checks, provide observed and expected behavior. If evidence, freshness, or field mapping is uncertain, mark the row unverified. Superman writes the HTML report itself; never output HTML in the conversation or summary.
+- End with finish: done when the task is done, failed when you cannot or should not do it. Write its summary and findings in the person's language, even when the phone's screen is in another language.`, cfg.MaxSteps)
 	if memory {
 		p += `
 

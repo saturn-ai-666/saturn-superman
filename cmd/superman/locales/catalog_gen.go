@@ -5775,6 +5775,100 @@ func (msgs Messages) TrafficCertificate() string {
 	return Catalog.Format(msgs.locale, "trafficCertificate", nil)
 }
 
+// TrafficCertificateExportTitle says "iPhone Traffic Certificate"
+// in the language the app shows.
+//
+// Settings › Phones: title of the offline iPhone certificate export row
+// and save dialog.
+func TrafficCertificateExportTitle() string { return In(i18n.Locale()).TrafficCertificateExportTitle() }
+
+// TrafficCertificateExportTitle says "iPhone Traffic Certificate"
+// in the language of msgs.
+//
+// Settings › Phones: title of the offline iPhone certificate export row
+// and save dialog.
+func (msgs Messages) TrafficCertificateExportTitle() string {
+	return Catalog.Format(msgs.locale, "trafficCertificateExportTitle", nil)
+}
+
+// TrafficCertificateExportHint says "If the QR code won't open, save the profile and send it to your iPhone with AirDrop or as an email attachment. Instal…"
+// in the language the app shows.
+//
+// Offline installation instructions for the exported iPhone configuration
+// profile.
+func TrafficCertificateExportHint() string { return In(i18n.Locale()).TrafficCertificateExportHint() }
+
+// TrafficCertificateExportHint says "If the QR code won't open, save the profile and send it to your iPhone with AirDrop or as an email attachment. Instal…"
+// in the language of msgs.
+//
+// Offline installation instructions for the exported iPhone configuration
+// profile.
+func (msgs Messages) TrafficCertificateExportHint() string {
+	return Catalog.Format(msgs.locale, "trafficCertificateExportHint", nil)
+}
+
+// TrafficCertificateExport says "Save Profile…"
+// in the language the app shows.
+//
+// The button that saves the iPhone configuration profile containing the
+// public traffic certificate.
+func TrafficCertificateExport() string { return In(i18n.Locale()).TrafficCertificateExport() }
+
+// TrafficCertificateExport says "Save Profile…"
+// in the language of msgs.
+//
+// The button that saves the iPhone configuration profile containing the
+// public traffic certificate.
+func (msgs Messages) TrafficCertificateExport() string {
+	return Catalog.Format(msgs.locale, "trafficCertificateExport", nil)
+}
+
+// TrafficCertificateQRLabel says "Certificate download QR code"
+// in the language the app shows.
+//
+// Accessibility label for the QR code that opens the traffic certificate
+// download link.
+func TrafficCertificateQRLabel() string { return In(i18n.Locale()).TrafficCertificateQRLabel() }
+
+// TrafficCertificateQRLabel says "Certificate download QR code"
+// in the language of msgs.
+//
+// Accessibility label for the QR code that opens the traffic certificate
+// download link.
+func (msgs Messages) TrafficCertificateQRLabel() string {
+	return Catalog.Format(msgs.locale, "trafficCertificateQRLabel", nil)
+}
+
+// TrafficCertificateQRHint says "Scan with the phone’s camera to download the certificate. Temporarily turn off the phone’s Wi-Fi proxy if it is a…"
+// in the language the app shows.
+//
+// Instruction below the certificate QR code.
+func TrafficCertificateQRHint() string { return In(i18n.Locale()).TrafficCertificateQRHint() }
+
+// TrafficCertificateQRHint says "Scan with the phone’s camera to download the certificate. Temporarily turn off the phone’s Wi-Fi proxy if it is a…"
+// in the language of msgs.
+//
+// Instruction below the certificate QR code.
+func (msgs Messages) TrafficCertificateQRHint() string {
+	return Catalog.Format(msgs.locale, "trafficCertificateQRHint", nil)
+}
+
+// TrafficCertificateOffline says "Reconnect this phone to Superman to show the certificate download QR code. You can reconnect an iPhone over USB, but …"
+// in the language the app shows.
+//
+// Shown instead of setup steps when the phone is offline and the
+// certificate download service is unavailable.
+func TrafficCertificateOffline() string { return In(i18n.Locale()).TrafficCertificateOffline() }
+
+// TrafficCertificateOffline says "Reconnect this phone to Superman to show the certificate download QR code. You can reconnect an iPhone over USB, but …"
+// in the language of msgs.
+//
+// Shown instead of setup steps when the phone is offline and the
+// certificate download service is unavailable.
+func (msgs Messages) TrafficCertificateOffline() string {
+	return Catalog.Format(msgs.locale, "trafficCertificateOffline", nil)
+}
+
 // TrafficCopyCertURL says "Copy the certificate link"
 // in the language the app shows.
 //
@@ -5845,6 +5939,90 @@ func TrafficCopiedPACURL() string { return In(i18n.Locale()).TrafficCopiedPACURL
 // A toast after copying the proxy setup link.
 func (msgs Messages) TrafficCopiedPACURL() string {
 	return Catalog.Format(msgs.locale, "trafficCopiedPACURL", nil)
+}
+
+// TrafficProxyServer says "Proxy server"
+// in the language the app shows.
+//
+// Manual proxy setup: the IP address of this computer.
+func TrafficProxyServer() string { return In(i18n.Locale()).TrafficProxyServer() }
+
+// TrafficProxyServer says "Proxy server"
+// in the language of msgs.
+//
+// Manual proxy setup: the IP address of this computer.
+func (msgs Messages) TrafficProxyServer() string {
+	return Catalog.Format(msgs.locale, "trafficProxyServer", nil)
+}
+
+// TrafficCopyProxyServer says "Copy proxy server"
+// in the language the app shows.
+//
+// The Copy button for the manual proxy server IP.
+func TrafficCopyProxyServer() string { return In(i18n.Locale()).TrafficCopyProxyServer() }
+
+// TrafficCopyProxyServer says "Copy proxy server"
+// in the language of msgs.
+//
+// The Copy button for the manual proxy server IP.
+func (msgs Messages) TrafficCopyProxyServer() string {
+	return Catalog.Format(msgs.locale, "trafficCopyProxyServer", nil)
+}
+
+// TrafficCopiedProxyServer says "Copied the proxy server"
+// in the language the app shows.
+//
+// A toast after copying the manual proxy server IP.
+func TrafficCopiedProxyServer() string { return In(i18n.Locale()).TrafficCopiedProxyServer() }
+
+// TrafficCopiedProxyServer says "Copied the proxy server"
+// in the language of msgs.
+//
+// A toast after copying the manual proxy server IP.
+func (msgs Messages) TrafficCopiedProxyServer() string {
+	return Catalog.Format(msgs.locale, "trafficCopiedProxyServer", nil)
+}
+
+// TrafficProxyPort says "Proxy port"
+// in the language the app shows.
+//
+// Manual proxy setup: the proxy port to enter on the phone.
+func TrafficProxyPort() string { return In(i18n.Locale()).TrafficProxyPort() }
+
+// TrafficProxyPort says "Proxy port"
+// in the language of msgs.
+//
+// Manual proxy setup: the proxy port to enter on the phone.
+func (msgs Messages) TrafficProxyPort() string {
+	return Catalog.Format(msgs.locale, "trafficProxyPort", nil)
+}
+
+// TrafficCopyProxyPort says "Copy proxy port"
+// in the language the app shows.
+//
+// The Copy button for the manual proxy port.
+func TrafficCopyProxyPort() string { return In(i18n.Locale()).TrafficCopyProxyPort() }
+
+// TrafficCopyProxyPort says "Copy proxy port"
+// in the language of msgs.
+//
+// The Copy button for the manual proxy port.
+func (msgs Messages) TrafficCopyProxyPort() string {
+	return Catalog.Format(msgs.locale, "trafficCopyProxyPort", nil)
+}
+
+// TrafficCopiedProxyPort says "Copied the proxy port"
+// in the language the app shows.
+//
+// A toast after copying the manual proxy port.
+func TrafficCopiedProxyPort() string { return In(i18n.Locale()).TrafficCopiedProxyPort() }
+
+// TrafficCopiedProxyPort says "Copied the proxy port"
+// in the language of msgs.
+//
+// A toast after copying the manual proxy port.
+func (msgs Messages) TrafficCopiedProxyPort() string {
+	return Catalog.Format(msgs.locale, "trafficCopiedProxyPort", nil)
 }
 
 // TrafficCAExpires says "It's valid until {date}. A month before then, Superman makes a new one, and this phone needs the new one installed."
@@ -6051,6 +6229,58 @@ func (msgs Messages) TrafficStepsIOS() string {
 	return Catalog.Format(msgs.locale, "trafficStepsIOS", nil)
 }
 
+// TrafficManualClientPending says "Open the current certificate link or scan the code on this iPhone once to register its Wi-Fi address, even if the cer…"
+// in the language the app shows.
+//
+// Manual iPhone proxy setup before a source address has been registered for
+// the current desktop address.
+func TrafficManualClientPending() string { return In(i18n.Locale()).TrafficManualClientPending() }
+
+// TrafficManualClientPending says "Open the current certificate link or scan the code on this iPhone once to register its Wi-Fi address, even if the cer…"
+// in the language of msgs.
+//
+// Manual iPhone proxy setup before a source address has been registered for
+// the current desktop address.
+func (msgs Messages) TrafficManualClientPending() string {
+	return Catalog.Format(msgs.locale, "trafficManualClientPending", nil)
+}
+
+// TrafficManualClientSaved says "The iPhone address is saved. No scan is needed after a restart if the addresses have not changed."
+// in the language the app shows.
+//
+// Manual iPhone proxy setup when a source address is saved for the current
+// desktop address.
+func TrafficManualClientSaved() string { return In(i18n.Locale()).TrafficManualClientSaved() }
+
+// TrafficManualClientSaved says "The iPhone address is saved. No scan is needed after a restart if the addresses have not changed."
+// in the language of msgs.
+//
+// Manual iPhone proxy setup when a source address is saved for the current
+// desktop address.
+func (msgs Messages) TrafficManualClientSaved() string {
+	return Catalog.Format(msgs.locale, "trafficManualClientSaved", nil)
+}
+
+// TrafficStepsIOSManual says "On the iPhone, for first-time setup or after an address change:\n1. Open Settings › Wi-Fi, tap ⓘ next to the netwo…"
+// in the language the app shows.
+//
+// Manual proxy instructions for an iPhone when Superman cannot discover its
+// address. server and port refer to the values shown in the setup, certURL
+// is the certificate URL.
+func TrafficStepsIOSManual(server string, port string, certURL string) string {
+	return In(i18n.Locale()).TrafficStepsIOSManual(server, port, certURL)
+}
+
+// TrafficStepsIOSManual says "On the iPhone, for first-time setup or after an address change:\n1. Open Settings › Wi-Fi, tap ⓘ next to the netwo…"
+// in the language of msgs.
+//
+// Manual proxy instructions for an iPhone when Superman cannot discover its
+// address. server and port refer to the values shown in the setup, certURL
+// is the certificate URL.
+func (msgs Messages) TrafficStepsIOSManual(server string, port string, certURL string) string {
+	return Catalog.Format(msgs.locale, "trafficStepsIOSManual", map[string]any{"server": server, "port": port, "certURL": certURL})
+}
+
 // TrafficStepsAndroid says "On the phone:\n1. Settings › Network & internet › Internet, tap the gear next to the Wi-Fi network, edit it, set P…"
 // in the language the app shows.
 //
@@ -6089,20 +6319,18 @@ func (msgs Messages) TrafficAndroidAppsWarning() string {
 	return Catalog.Format(msgs.locale, "trafficAndroidAppsWarning", nil)
 }
 
-// TrafficOutsideTasks says "When Read network traffic is on, Superman keeps listening to this phone so manual actions and agent tasks appear in t…"
+// TrafficOutsideTasks says "When Read network traffic is on, Superman listens automatically for a connected iPhone. For Android, start a task or …"
 // in the language the app shows.
 //
-// A note under the steps: the proxy listens only during tasks; otherwise
-// the automatic proxy goes direct, but a phone that can't fetch the setup
-// link may stop connecting.
+// A note under the automatic proxy instructions, explaining when Superman
+// listens on iPhone and Android.
 func TrafficOutsideTasks() string { return In(i18n.Locale()).TrafficOutsideTasks() }
 
-// TrafficOutsideTasks says "When Read network traffic is on, Superman keeps listening to this phone so manual actions and agent tasks appear in t…"
+// TrafficOutsideTasks says "When Read network traffic is on, Superman listens automatically for a connected iPhone. For Android, start a task or …"
 // in the language of msgs.
 //
-// A note under the steps: the proxy listens only during tasks; otherwise
-// the automatic proxy goes direct, but a phone that can't fetch the setup
-// link may stop connecting.
+// A note under the automatic proxy instructions, explaining when Superman
+// listens on iPhone and Android.
 func (msgs Messages) TrafficOutsideTasks() string {
 	return Catalog.Format(msgs.locale, "trafficOutsideTasks", nil)
 }
@@ -11737,6 +11965,36 @@ func ExportTask() string { return In(i18n.Locale()).ExportTask() }
 // folder on the Desktop.
 func (msgs Messages) ExportTask() string {
 	return Catalog.Format(msgs.locale, "exportTask", nil)
+}
+
+// OpenHTMLReport says "Open HTML report"
+// in the language the app shows.
+//
+// Opens a completed task's local HTML report in a browser.
+func OpenHTMLReport() string { return In(i18n.Locale()).OpenHTMLReport() }
+
+// OpenHTMLReport says "Open HTML report"
+// in the language of msgs.
+//
+// Opens a completed task's local HTML report in a browser.
+func (msgs Messages) OpenHTMLReport() string {
+	return Catalog.Format(msgs.locale, "openHTMLReport", nil)
+}
+
+// OpenReportFailed says "Couldn't open the report in a browser. The HTML file was saved."
+// in the language the app shows.
+//
+// Shown when the saved report could not be opened; the file manager reveals
+// the HTML file instead.
+func OpenReportFailed() string { return In(i18n.Locale()).OpenReportFailed() }
+
+// OpenReportFailed says "Couldn't open the report in a browser. The HTML file was saved."
+// in the language of msgs.
+//
+// Shown when the saved report could not be opened; the file manager reveals
+// the HTML file instead.
+func (msgs Messages) OpenReportFailed() string {
+	return Catalog.Format(msgs.locale, "openReportFailed", nil)
 }
 
 // FeedbackAttach says "Attach diagnostics: versions, settings, phone models and Superman's recent logs"

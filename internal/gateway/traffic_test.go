@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net"
@@ -13,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"howett.net/plist"
 
 	"github.com/saturn-ai-666/saturn-superman/internal/driver"
 	"github.com/saturn-ai-666/saturn-superman/internal/driver/fake"
@@ -39,6 +42,10 @@ func (p *addrProvider) setAddrs(a ...netip.Addr) {
 	p.addrs = a
 	p.mu.Unlock()
 }
+
+type iosAddrProvider struct{ *addrProvider }
+
+func (*iosAddrProvider) Platform() driver.Platform { return driver.IOS }
 
 // routeProvider can also route the phone's proxy, keeping its setting.
 type routeProvider struct {
@@ -165,7 +172,6 @@ func TestPhoneTraffic(t *testing.T) {
 	if !g.Traffic("pixel") {
 		t.Fatal("Traffic(pixel) is off after SetTraffic")
 	}
-	// On, but Superman knows no address of the phone.
 	waitUntil(t, "the capture to look", func() bool {
 		st, _ := g.TrafficSetup("pixel")
 		return st.Problem == TrafficNoAddress
@@ -818,6 +824,271 @@ func TestTrafficLocalMonitorOutsideTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitUntil(t, "the monitored proxy to stop", func() bool { _, ok := g.trafficClient(loopback, false); return !ok })
+}
+
+func TestIOSTrafficStartsOnConnectWithSavedSwitch(t *testing.T) {
+	const deviceID = "iphone"
+	dir := t.TempDir()
+	store, err := history.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = store.SetDeviceTraffic(context.Background(), deviceID, true)
+	store.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &iosAddrProvider{&addrProvider{Provider: fake.NewProvider(fake.NewDevice(deviceID, "iPhone")), addrs: []netip.Addr{loopback}}}
+	options := trafficOptions(t, provider, dir)
+	options.DiscoverEvery = time.Minute
+	gw, err := New(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { gw.Close() })
+	proxyAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(options.TrafficPort))
+	waitUntil(t, "the proxy to start without a task or panel", func() bool {
+		setup, err := gw.TrafficSetup(deviceID)
+		return err == nil && len(setup.Proxies) == 1 && setup.Proxies[0] == proxyAddr
+	})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer upstream.Close()
+	response, err := phoneClient(proxyAddr).Get(upstream.URL + "/idle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusOK || string(body) != "ok" {
+		t.Fatalf("proxy response = %d %q, err = %v", response.StatusCode, body, err)
+	}
+	waitUntil(t, "the idle iPhone's request to be recorded", func() bool {
+		return len(gw.cap.store.Requests(traffic.Query{Device: deviceID})) == 1
+	})
+	if err := gw.SetTraffic(deviceID, false); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the proxy to stop", func() bool {
+		conn, err := net.DialTimeout("tcp", proxyAddr, time.Second)
+		if err == nil {
+			conn.Close()
+		}
+		return err != nil
+	})
+}
+
+func TestTrafficCertificateProfileWithoutPhones(t *testing.T) {
+	dir := t.TempDir()
+	gw, err := New(Options{DataDir: dir, Policy: testPolicy(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { gw.Close() })
+	profile, err := gw.TrafficCertificateProfile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exported struct {
+		Type    string `plist:"PayloadType"`
+		Version int    `plist:"PayloadVersion"`
+		Content []struct {
+			Type        string `plist:"PayloadType"`
+			Certificate []byte `plist:"PayloadContent"`
+		} `plist:"PayloadContent"`
+	}
+	if _, err := plist.Unmarshal(profile, &exported); err != nil {
+		t.Fatal(err)
+	}
+	storedCA, err := traffic.LoadCA(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exported.Type != "Configuration" || exported.Version != 1 || len(exported.Content) != 1 ||
+		exported.Content[0].Type != "com.apple.security.root" || !bytes.Equal(exported.Content[0].Certificate, storedCA.CertDER()) {
+		t.Fatal("the profile should contain only the computer's public CA certificate")
+	}
+	gw.cap.mu.Lock()
+	proxy := gw.cap.proxy
+	http3 := gw.cap.http3
+	gw.cap.mu.Unlock()
+	if len(proxy.Addrs()) != 0 || http3 != nil {
+		t.Fatal("exporting the profile started a network listener")
+	}
+	second, err := gw.TrafficCertificateProfile()
+	if err != nil || !bytes.Equal(profile, second) {
+		t.Fatalf("exporting the same CA should give the same profile: %v", err)
+	}
+}
+
+func TestTrafficSetupDownloadsCertificateOnDesktop(t *testing.T) {
+	gw, provider := newTrafficGateway(t)
+	provider.setAddrs(netip.MustParseAddr("127.0.0.2"))
+	if err := gw.SetTraffic("pixel", true); err != nil {
+		t.Fatal(err)
+	}
+	var setup TrafficSetup
+	waitUntil(t, "the setup listener", func() bool {
+		setup, _ = gw.TrafficSetup("pixel")
+		return setup.CertURL != ""
+	})
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	resp, err := client.Get(setup.CertURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	gw.cap.mu.Lock()
+	want := gw.cap.ca.CertDER()
+	gw.cap.mu.Unlock()
+	if err != nil || resp.StatusCode != http.StatusOK || !bytes.Equal(der, want) ||
+		resp.Header.Get("Content-Type") != "application/x-x509-ca-cert" ||
+		resp.Header.Get("Content-Disposition") != `attachment; filename="superman-ca.crt"` {
+		t.Fatalf("certificate response: status=%d headers=%v bytes=%d err=%v", resp.StatusCode, resp.Header, len(der), err)
+	}
+	resp, err = client.Get(setup.PACURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("desktop PAC response = %d, want 403", resp.StatusCode)
+	}
+}
+
+func TestTrafficSetupCertificateLinkWithStalePhoneAddress(t *testing.T) {
+	gw, _ := newTrafficGateway(t)
+	const setupAddr = "192.168.1.5:9278"
+	const proxyAddr = "192.168.1.5:9277"
+	oldAddr := netip.MustParseAddr("192.168.1.10")
+	newAddr := netip.MustParseAddr("192.168.1.11")
+	gw.cap.mu.Lock()
+	gw.cap.certAt = map[string]netip.Prefix{setupAddr: netip.MustParsePrefix("192.168.1.5/24")}
+	gw.cap.clients[oldAddr], gw.cap.tasks[oldAddr] = "iphone", "iphone"
+	key := gw.cap.certKey
+	gw.cap.mu.Unlock()
+	if _, ok := gw.trafficListenerClient(setupAddr, newAddr, true); !ok {
+		t.Fatal("setup connection closed before the certificate link could be read")
+	}
+	for _, check := range []struct {
+		path string
+		want bool
+	}{
+		{traffic.CertPath + "?key=" + key, true},
+		{traffic.CertPath, false},
+		{traffic.CertPath + "?key=expired", false},
+		{traffic.PACPath + "?key=" + key, false},
+	} {
+		if got := gw.allowTrafficSetupRequest(setupAddr, newAddr, httptest.NewRequest(http.MethodGet, check.path, nil)); got != check.want {
+			t.Errorf("setup request to %s: allowed=%v, want %v", strings.SplitN(check.path, "?", 2)[0], got, check.want)
+		}
+	}
+	if _, ok := gw.trafficListenerClient(setupAddr, netip.MustParseAddr("192.168.2.11"), true); ok {
+		t.Fatal("setup listener admitted a client outside the subnet")
+	}
+	if _, ok := gw.trafficListenerClient(proxyAddr, newAddr, false); ok {
+		t.Fatal("a certificate download for automatic setup changed proxy authorization")
+	}
+	if !gw.allowTrafficSetupRequest(setupAddr, oldAddr, httptest.NewRequest(http.MethodGet, traffic.PACPath, nil)) {
+		t.Fatal("the discovered phone lost PAC access")
+	}
+}
+
+func TestManualTrafficProxyRemembersCrossSubnetRegistrationAcrossRestarts(t *testing.T) {
+	dir := t.TempDir()
+	const deviceID = "iphone"
+	manual := &manualProxy{device: deviceID, prefix: netip.MustParsePrefix("192.168.1.5/24"), setupAddr: "192.168.1.5:9278", proxyAddr: "192.168.1.5:9277"}
+	start := func() (*Gateway, func()) {
+		provider := &iosAddrProvider{&addrProvider{Provider: fake.NewProvider(fake.NewDevice(deviceID, "iPhone"))}}
+		options := trafficOptions(t, provider, dir)
+		options.DiscoverEvery = time.Minute
+		options.TrafficInterfaces = func() ([]netip.Prefix, error) { return nil, nil }
+		gateway, err := New(options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { gateway.Close() })
+		gateway.cap.syncMu.Lock()
+		release := sync.OnceFunc(gateway.cap.syncMu.Unlock)
+		t.Cleanup(release)
+		gateway.cap.mu.Lock()
+		gateway.cap.manual = manual
+		gateway.cap.setupAt[deviceID] = []string{manual.setupAddr}
+		gateway.cap.mu.Unlock()
+		return gateway, release
+	}
+	phone := netip.MustParseAddr("192.168.2.99")
+	other := netip.MustParseAddr("192.168.1.100")
+	otherSubnet := netip.MustParseAddr("192.168.2.100")
+	public := netip.MustParseAddr("203.0.113.7")
+	allowed := func(gateway *Gateway, addr netip.Addr) bool {
+		id, ok := gateway.trafficListenerClient(manual.proxyAddr, addr, false)
+		return ok && id == deviceID
+	}
+	first, release := start()
+	if err := first.SetTraffic(deviceID, true); err != nil {
+		t.Fatal(err)
+	}
+	setup, err := first.TrafficSetup(deviceID)
+	if err != nil || !setup.ManualProxy || setup.ManualClientRegistered || allowed(first, phone) {
+		t.Fatalf("manual proxy should start unregistered: %+v, %v", setup, err)
+	}
+	getCert := func(gateway *Gateway, addr netip.Addr, target string) bool {
+		return gateway.allowTrafficSetupRequest(manual.setupAddr, addr, httptest.NewRequest(http.MethodGet, target, nil))
+	}
+	if !getCert(first, manual.prefix.Addr(), traffic.CertPath) || allowed(first, manual.prefix.Addr()) {
+		t.Fatal("desktop certificate download should not register a proxy client")
+	}
+	if _, ok := first.trafficListenerClient(manual.setupAddr, phone, true); !ok {
+		t.Fatal("setup listener refused a phone on another private subnet")
+	}
+	if _, ok := first.trafficListenerClient(manual.setupAddr, public, true); ok {
+		t.Fatal("setup listener admitted a public address")
+	}
+	if getCert(first, phone, traffic.CertPath) || getCert(first, public, setup.CertURL) || allowed(first, phone) {
+		t.Fatal("public addresses and requests without the current link must not register")
+	}
+	if !getCert(first, phone, setup.CertURL) || !allowed(first, phone) {
+		t.Fatal("a private client on another subnet should register using the current certificate link")
+	}
+	release()
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, _ := start()
+	setupAfterRestart, err := second.TrafficSetup(deviceID)
+	if err != nil || !setupAfterRestart.ManualClientRegistered || !allowed(second, phone) || allowed(second, other) || allowed(second, otherSubnet) || allowed(second, public) {
+		t.Fatalf("restart should admit only the saved address before any download: %+v, %v", setupAfterRestart, err)
+	}
+	if setup.CertURL == setupAfterRestart.CertURL || getCert(second, other, setup.CertURL) || allowed(second, other) {
+		t.Fatal("an old QR link must not register another client")
+	}
+	if !getCert(second, other, setupAfterRestart.CertURL) || allowed(second, phone) || !allowed(second, other) {
+		t.Fatal("the current QR link should replace the address after a DHCP change")
+	}
+	if err := second.SetTraffic(deviceID, false); err != nil {
+		t.Fatal(err)
+	}
+	if allowed(second, other) || getCert(second, other, setupAfterRestart.CertURL) {
+		t.Fatal("turning capture off must revoke manual registration immediately")
+	}
+	second.Flush()
+	if saved, err := second.store.TrafficManualClients(context.Background()); err != nil || len(saved) != 0 {
+		t.Fatalf("registration kept after capture was turned off: %v, %v", saved, err)
+	}
+}
+
+func TestManualProxyPrefixPrefersSavedLAN(t *testing.T) {
+	saved := netip.MustParsePrefix("192.168.1.5/24")
+	other := netip.MustParsePrefix("10.0.0.5/24")
+	if got := manualProxyPrefix([]netip.Prefix{other, saved}, saved); got != saved {
+		t.Fatalf("manualProxyPrefix = %v, want the previously configured LAN %v", got, saved)
+	}
+	if got := manualProxyPrefix([]netip.Prefix{other}, saved); got != other {
+		t.Fatalf("manualProxyPrefix = %v, want the current LAN %v", got, other)
+	}
 }
 
 // The path filter matches what the agent sees: redacted values cannot be

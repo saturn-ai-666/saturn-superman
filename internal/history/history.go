@@ -32,8 +32,9 @@ import (
 // recording_removals, version 7 traffic_devices, traffic_routes and
 // traffic_blocklist, version 8 nothing new but steps whose typed passwords
 // and codes are masked (scrubbedVersion), version 9 nothing new but a file
-// rebuilt without them (clearedVersion); all versions open the same way.
-const schemaVersion = 9
+// rebuilt without them (clearedVersion), and version 10 traffic_manual_clients;
+// all versions open the same way.
+const schemaVersion = 10
 
 const schema = `
 CREATE TABLE IF NOT EXISTS devices (
@@ -164,6 +165,12 @@ CREATE TABLE IF NOT EXISTS traffic_blocklist (
 	device_id TEXT NOT NULL,
 	host      TEXT NOT NULL,
 	PRIMARY KEY (device_id, host)
+);
+
+CREATE TABLE IF NOT EXISTS traffic_manual_clients (
+	device_id TEXT PRIMARY KEY,
+	lan       TEXT NOT NULL,
+	address   TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS traffic_routes (
